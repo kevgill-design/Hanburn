@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>LaserGRBLMac</string>
+    <key>CFBundleIdentifier</key><string>com.codex.hanburn</string>
+    <key>CFBundleName</key><string>HanBurn</string>
+    <key>CFBundleDisplayName</key><string>HanBurn</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.codex.lasergrbl.gcode</string>
+            <key>UTTypeDescription</key><string>Laser G-code</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.plain-text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>nc</string></array>
+                <key>public.mime-type</key><string>text/plain</string>
+            </dict>
+        </dict>
+    </array>
+</dict>
+</plist>
