@@ -1,0 +1,15 @@
+{
+  "originHash" : "6ba78547ae1db15b04f07d9da75dcf0edc8859e5ceb583689ee1379e76877513",
+  "pins" : [
+    {
+      "identity" : "orsserialport",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/armadsen/ORSSerialPort.git",
+      "state" : {
+        "revision" : "58a8cc454304e22280f184c2d2e25ecb3d5a74c5",
+        "version" : "2.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}
