@@ -8,27 +8,77 @@ extension UTType {
 struct ContentView: View {
     @ObservedObject var model: LaserModel
 
+    private var versionLabel: String {
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            return "v\(version)"
+        }
+        return "Development"
+    }
+
+    private var printerConnectionBadge: some View {
+        let color: Color = model.printerConnected ? .green : .red
+        return HStack(spacing: 7) {
+            Image(systemName: model.printerConnected ? "checkmark.circle.fill" : "xmark.circle.fill")
+            Text(model.printerConnected ? "Connected" : "Not Connected")
+                .fontWeight(.semibold)
+        }
+        .font(.callout)
+        .foregroundStyle(color)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(color.opacity(0.13), in: Capsule())
+        .accessibilityLabel(model.printerConnected ? "Printer connected" : "Printer not connected")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "scope").font(.system(size: 22, weight: .semibold)).foregroundStyle(.orange)
                 Text("HanBurn").font(.title2.bold())
-                Text("macOS").font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 4)
+                Text(versionLabel).font(.caption.weight(.semibold)).monospacedDigit().padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.quaternary, in: Capsule())
                 Spacer()
-                Picker("Serial port", selection: $model.selectedPort) {
-                    if model.portNames.isEmpty { Text("No serial ports").tag("") }
-                    ForEach(model.portNames, id: \.self) { Text($0).tag($0) }
-                }.frame(width: 230)
-                Button { model.refreshPorts() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh serial ports")
-                Button(model.connected ? "Disconnect" : "Connect") { model.toggleConnection() }
-                    .buttonStyle(.borderedProminent).tint(model.connected ? .gray : .green)
+                Picker("Connection", selection: $model.connectionMode) {
+                    ForEach(ConnectionMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }.labelsHidden().frame(width: 116).disabled(model.connected || model.connecting)
+                if model.connectionMode == .usb {
+                    Picker("Serial port", selection: $model.selectedPort) {
+                        if model.portNames.isEmpty { Text("No serial ports").tag("") }
+                        ForEach(model.portNames, id: \.self) { Text($0).tag($0) }
+                    }.frame(width: 200).disabled(model.connected || model.connecting)
+                    Button { model.refreshPorts() } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Refresh serial ports").disabled(model.connected || model.connecting)
+                } else {
+                    TextField("T1 address", text: $model.wifiHost)
+                        .frame(width: 126).disabled(model.connected || model.connecting)
+                        .help("T1 Wi-Fi address")
+                    TextField("Port", text: $model.wifiPort)
+                        .frame(width: 54).disabled(model.connected || model.connecting)
+                        .help("GRBL TCP port")
+                }
+                Button("Wi-Fi Setup…") { model.showWiFiSetup = true }
+                    .help("Configure the T1's home network over USB")
+                    .disabled(model.connected || model.connecting)
+                Button(model.connecting ? "Cancel" : model.connected ? "Disconnect" : "Connect") { model.toggleConnection() }
+                    .buttonStyle(.borderedProminent).tint(model.connected || model.connecting ? .gray : .green)
             }.padding(16)
-            if model.selectedPort.localizedCaseInsensitiveContains("QR380A") {
-                Label("Hanboost T1 Bluetooth serial selected • Experimental connection", systemImage: "bluetooth")
-                    .font(.caption).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 18).padding(.bottom, 8)
-            }
+            HStack(spacing: 12) {
+                printerConnectionBadge
+                if model.connecting || (model.connected && !model.printerConnected) {
+                    Text(model.connecting ? "Connecting…" : "Waiting for printer reply…")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.connectionMode == .wifi {
+                    Label("Connect your Mac and T1 to the same Wi-Fi network. Jobs upload to the T1's SD card.", systemImage: "wifi")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Reconnect to home Wi-Fi…") { model.showHomeReconnect = true }
+                        .help("Reactivate the saved home network after power-up, without USB")
+                        .disabled(model.connected || model.connecting)
+                } else if model.selectedPort.localizedCaseInsensitiveContains("QR380A") {
+                    Label("Hanboost T1 Bluetooth serial selected • Experimental connection", systemImage: "bluetooth")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }.padding(.horizontal, 18).padding(.bottom, 8)
             Divider()
 
             HStack(spacing: 0) {
@@ -39,9 +89,9 @@ struct ContentView: View {
                             Text(model.fileName).lineLimit(1).truncationMode(.middle).font(.headline)
                         }
                         Spacer()
-                        Button("Design…") { model.showDesignStudio = true }
+                        Button("Design…") { model.showDesignStudio = true }.disabled(model.isSending)
                         Button("Save G-code…") { model.saveGCode() }.disabled(model.lines.isEmpty)
-                        Button("Open G-code…") { model.showImporter = true }
+                        Button("Open G-code…") { model.showImporter = true }.disabled(model.isSending)
                     }
                     PreviewCanvas(motions: model.motions)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -57,34 +107,50 @@ struct ContentView: View {
                 Divider()
                 ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Machine controls").font(.title3.bold())
+                    HStack {
+                        Text("Machine controls").font(.title3.bold())
+                        Spacer()
+                        Menu("Recovery") {
+                            Button("Reset controller", role: .destructive) { model.reset() }
+                        }.fixedSize()
+                            .help("Soft-reset the controller to recover from a stuck job or alarm.")
+                            .disabled(!model.connected || model.isSending)
+                    }
                     HStack(spacing: 10) {
-                        Button { model.start() } label: { Label("Start job", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent).tint(.orange).disabled(!model.connected || !model.controllerReady || model.lines.isEmpty || model.isSending || model.jobBlocked)
+                        Button { model.showHomingPrompt = true } label: { Label("Start job", systemImage: "play.fill") }
+                            .buttonStyle(.borderedProminent).tint(.orange).disabled(!model.printerConnected || !model.controllerReady || model.lines.isEmpty || model.isSending || model.jobBlocked)
                         Button { model.hold() } label: { Label("Hold", systemImage: "pause.fill") }.disabled(!model.connected)
-                        Button { model.resume() } label: { Label("Resume", systemImage: "playpause.fill") }.disabled(!model.connected)
+                        Button { model.resume() } label: { Label("Resume", systemImage: "playpause.fill") }.disabled(!model.printerConnected)
                     }
                     GroupBox("Head control") {
-                        HStack(alignment: .center, spacing: 14) {
-                            VStack(spacing: 5) {
-                                jogButton("arrow.up", x: 0, y: 1)
-                                HStack(spacing: 5) {
-                                    jogButton("arrow.left", x: -1, y: 0)
-                                    Image(systemName: "scope").foregroundStyle(.secondary).frame(width: 34, height: 30)
-                                    jogButton("arrow.right", x: 1, y: 0)
+                        HStack {
+                            Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 5) {
+                                GridRow {
+                                    jogButton("arrow.up", x: 0, y: 1)
+                                        .gridColumnAlignment(.center)
+                                    HStack(spacing: 6) {
+                                        Text("Step")
+                                        Picker("Step", selection: $model.jogStepMM) {
+                                            Text("1 mm").tag(1.0)
+                                            Text("5 mm").tag(5.0)
+                                            Text("10 mm").tag(10.0)
+                                            Text("25 mm").tag(25.0)
+                                        }.labelsHidden().frame(width: 82)
+                                    }.gridColumnAlignment(.leading)
                                 }
-                                jogButton("arrow.down", x: 0, y: -1)
-                            }
-                            VStack(alignment: .leading, spacing: 8) {
-                                Picker("Step", selection: $model.jogStepMM) {
-                                    Text("1 mm").tag(1.0)
-                                    Text("5 mm").tag(5.0)
-                                    Text("10 mm").tag(10.0)
-                                    Text("25 mm").tag(25.0)
-                                }.frame(width: 90)
-                                Button { model.home() } label: { Label("Home", systemImage: "house") }
-                                    .disabled(!headControlsAvailable)
-                                Text("XY jog • 500 mm/min").font(.caption2).foregroundStyle(.secondary)
+                                GridRow {
+                                    HStack(spacing: 5) {
+                                        jogButton("arrow.left", x: -1, y: 0)
+                                        Image(systemName: "scope").foregroundStyle(.secondary).frame(width: 34, height: 30)
+                                        jogButton("arrow.right", x: 1, y: 0)
+                                    }
+                                    Button { model.home() } label: { Label("Home", systemImage: "house") }
+                                        .disabled(!headControlsAvailable)
+                                }
+                                GridRow {
+                                    jogButton("arrow.down", x: 0, y: -1)
+                                    Text("XY jog • 500 mm/min").font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer(minLength: 0)
                         }
@@ -93,10 +159,19 @@ struct ContentView: View {
                         Text("Start unavailable: \(reason)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Button(role: .destructive) { model.reset() } label: { Label("Reset controller", systemImage: "stop.fill") }.disabled(!model.connected)
+                    if model.isSending {
+                        Button(role: .destructive) { model.reset() } label: { Label("Stop job", systemImage: "stop.fill") }
+                            .help("Stop the current job by soft-resetting the controller.")
+                            .disabled(!model.connected)
+                    }
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack { Text("Job progress").font(.headline); Spacer(); Text("\(model.sent) / \(model.lines.count)").monospacedDigit().foregroundStyle(.secondary) }
-                        ProgressView(value: model.lines.isEmpty ? 0 : Double(model.sent) / Double(model.lines.count))
+                        HStack {
+                            Text("Job progress").font(.headline)
+                            Spacer()
+                            Text(model.connectionMode == .wifi ? "\(Int(model.jobProgress * 100))%" : "\(model.sent) / \(model.lines.count)")
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: model.jobProgress)
                         HStack {
                             Text("Elapsed \(durationText(model.elapsedJobSeconds))")
                             Spacer()
@@ -122,7 +197,7 @@ struct ContentView: View {
                                     Text(mode.rawValue).tag(mode)
                                 }
                             }
-                            .pickerStyle(.segmented).controlSize(.small).frame(width: 150)
+                            .labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 150)
                             Button("Clear") { model.clearConsole() }
                                 .controlSize(.small).disabled(model.console.isEmpty)
                         }
@@ -137,10 +212,11 @@ struct ContentView: View {
             }
             Divider()
             HStack {
-                Circle().fill(model.connected ? .green : .gray).frame(width: 8, height: 8)
-                Text(model.connected ? "Connected" : "Disconnected").font(.caption)
+                Text(model.connectionMode == .wifi ? "T1 Wi-Fi • \(model.wifiHost):\(model.wifiPort)" : "USB / Serial").font(.caption)
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Text("GRBL • 115200 baud • 8-N-1").font(.caption).foregroundStyle(.secondary)
+                Text(model.connectionMode == .wifi ? "GRBL • TCP \(model.wifiPort) • SD upload" : "GRBL • 115200 baud • 8-N-1")
+                    .font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal, 16).padding(.vertical, 8)
         }
         .fileImporter(isPresented: $model.showImporter, allowedContentTypes: [gCodeContentType], allowsMultipleSelection: false) { result in
@@ -149,10 +225,29 @@ struct ContentView: View {
         .sheet(isPresented: $model.showDesignStudio) {
             DesignStudio(draft: model.designDraft) { gcode, name in model.useGeneratedGCode(gcode, fileName: name) }
         }
+        .sheet(isPresented: $model.showWiFiSetup) {
+            T1NetworkSetupView { address, port in
+                model.useWiFiAddress(address, port: port)
+                model.status = "T1 address saved. Connect your Mac to the same network and click Connect."
+            }
+        }
+        .sheet(isPresented: $model.showHomeReconnect) {
+            T1HomeReconnectView(savedHost: model.savedHomeHost, savedPort: model.savedHomePort) { address, port in
+                model.useWiFiAddress(address, port: port)
+                model.toggleConnection()
+            }
+        }
+        .alert("Check machine position", isPresented: $model.showHomingPrompt) {
+            Button("Cancel", role: .cancel) { }
+            Button("Home now") { model.home() }
+            Button("I’ve homed it — start") { model.start() }
+        } message: {
+            Text("HanBurn can’t reliably detect whether the T1 has completed homing. Use Home now to send $H, then start the job again, or confirm that you have already homed and positioned the machine. Jobs use the controller’s current work zero.")
+        }
     }
 
     private var headControlsAvailable: Bool {
-        model.connected && model.controllerReady && !model.isSending && !model.jobBlocked
+        model.printerConnected && model.controllerReady && !model.isSending && !model.jobBlocked
     }
 
     private var gCodeContentType: UTType {

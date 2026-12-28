@@ -33,6 +33,37 @@ enum PictureMode: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
 }
 
+enum MaterialPreset: String, CaseIterable, Identifiable, Codable {
+    case custom = "Custom"
+    case regularWood = "Regular wood"
+    case prints3D = "3D prints"
+    case aluminumCard = "Aluminum card"
+    case abs = "ABS"
+    case envelope = "Envelope"
+    case paperboard = "Paperboard"
+    case leather = "Leather"
+    case acrylic = "Acrylic"
+    case pcb = "PCB"
+    case phoneCase = "Phone case"
+
+    var id: String { rawValue }
+    var settings: (speed: Double, power: Double)? {
+        switch self {
+        case .custom: nil
+        case .regularWood: (500, 800)
+        case .prints3D: (400, 1000)
+        case .aluminumCard: (300, 1000)
+        case .abs: (500, 1000)
+        case .envelope: (600, 400)
+        case .paperboard: (600, 700)
+        case .leather: (600, 1000)
+        case .acrylic: (400, 1000)
+        case .pcb: (400, 1000)
+        case .phoneCase: (600, 1000)
+        }
+    }
+}
+
 enum ShapeFillMode: String, CaseIterable, Identifiable, Codable {
     case none = "None", percentage = "Percentage", graduated = "Graduated"
     var id: String { rawValue }
@@ -317,6 +348,7 @@ private struct DesignHistoryState {
     var maxPower: Double
     var feedRate: Double
     var pixelsPerMM: Double
+    var materialPreset: MaterialPreset
     var selectedID: UUID?
     var imageSelected: Bool
 }
@@ -355,6 +387,7 @@ final class DesignDraft: ObservableObject {
     @Published var fillPercent = 50.0
     @Published var borderStyle: BorderStyle = .solid
     @Published var cornerStyle: CornerStyle = .square
+    @Published var materialPreset: MaterialPreset = .custom
     private var undoHistory: [DesignHistoryState] = []
     private var redoHistory: [DesignHistoryState] = []
 
@@ -362,6 +395,7 @@ final class DesignDraft: ObservableObject {
         DesignHistoryState(elements: elements, image: image, imageName: imageName,
                            imageMode: imageMode, imageWidth: imageWidth, imageX: imageX, imageY: imageY,
                            maxPower: maxPower, feedRate: feedRate, pixelsPerMM: pixelsPerMM,
+                           materialPreset: materialPreset,
                            selectedID: selectedID, imageSelected: imageSelected)
     }
 
@@ -382,6 +416,7 @@ final class DesignDraft: ObservableObject {
         maxPower = state.maxPower
         feedRate = state.feedRate
         pixelsPerMM = state.pixelsPerMM
+        materialPreset = state.materialPreset
         selectedID = state.selectedID
         imageSelected = state.imageSelected
         activeStart = nil
@@ -469,7 +504,7 @@ struct DesignStudio: View {
                         Text("Click an object to select it. Drag to move; drag a handle to resize.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if draft.tool == .text {
-                        LabeledContent("Text") {
+                        InspectorRow("Text") {
                             TextField("Text", text: $draft.text)
                                 .textFieldStyle(.roundedBorder)
                                 .accessibilityLabel("Text")
@@ -502,16 +537,18 @@ struct DesignStudio: View {
                                     Text("Drag inside the box to move. Drag the blue corner handle to scale.")
                                         .font(.caption).foregroundStyle(.secondary)
                                 } else if selected.tool == .text {
-                                    HStack {
+                                    HStack(spacing: 10) {
                                         LabeledNumber("X", value: coordinateBinding(index: index, axis: .x))
-                                        LabeledNumber("Y", value: coordinateBinding(index: index, axis: .y))
+                                        LabeledNumber("Y", value: coordinateBinding(index: index, axis: .y), labelWidth: 48)
                                     }
-                                    LabeledContent("Text") {
+                                    InspectorRow("Text") {
                                         TextField("Text", text: textBinding(index: index))
                                             .textFieldStyle(.roundedBorder)
                                             .accessibilityLabel("Text")
                                     }
-                                    FontChooser(selection: fontBinding(index: index), families: availableFontFamilies)
+                                    InspectorRow("Font") {
+                                        FontChooser(selection: fontBinding(index: index), families: availableFontFamilies)
+                                    }
                                     LabeledNumber("Point size", value: pointSizeBinding(index: index))
                                     HStack(spacing: 6) {
                                         styleToggle("bold", help: "Bold", isOn: textStyleBinding(index: index, style: .bold))
@@ -520,36 +557,42 @@ struct DesignStudio: View {
                                     }
                                 } else {
                                     if selected.tool == .line {
-                                        HStack {
+                                        HStack(spacing: 10) {
                                             LabeledNumber("X1", value: endpointBinding(index: index, endpoint: .start, axis: .x))
-                                            LabeledNumber("Y1", value: endpointBinding(index: index, endpoint: .start, axis: .y))
+                                            LabeledNumber("Y1", value: endpointBinding(index: index, endpoint: .start, axis: .y), labelWidth: 48)
                                         }
-                                        HStack {
+                                        HStack(spacing: 10) {
                                             LabeledNumber("X2", value: endpointBinding(index: index, endpoint: .end, axis: .x))
-                                            LabeledNumber("Y2", value: endpointBinding(index: index, endpoint: .end, axis: .y))
+                                            LabeledNumber("Y2", value: endpointBinding(index: index, endpoint: .end, axis: .y), labelWidth: 48)
                                         }
                                     } else {
-                                        HStack {
+                                        HStack(spacing: 10) {
                                             LabeledNumber("X", value: coordinateBinding(index: index, axis: .x))
-                                            LabeledNumber("Y", value: coordinateBinding(index: index, axis: .y))
+                                            LabeledNumber("Y", value: coordinateBinding(index: index, axis: .y), labelWidth: 48)
                                         }
-                                        HStack {
+                                        HStack(spacing: 10) {
                                             LabeledNumber("Width", value: dimensionBinding(index: index, axis: .x))
-                                            LabeledNumber("Height", value: dimensionBinding(index: index, axis: .y))
+                                            LabeledNumber("Height", value: dimensionBinding(index: index, axis: .y), labelWidth: 48)
                                         }
                                     }
                                     if selected.tool == .rectangle || selected.tool == .circle {
-                                        Picker("Border", selection: borderStyleBinding(index: index)) {
-                                            ForEach(BorderStyle.allCases) { Text($0.rawValue).tag($0) }
+                                        InspectorRow("Border") {
+                                            Picker("Border", selection: borderStyleBinding(index: index)) {
+                                                ForEach(BorderStyle.allCases) { Text($0.rawValue).tag($0) }
+                                            }.labelsHidden().pickerStyle(.menu)
                                         }
                                         if selected.tool == .rectangle {
-                                            Picker("Corners", selection: cornerStyleBinding(index: index)) {
-                                                ForEach(CornerStyle.allCases) { Text($0.rawValue).tag($0) }
+                                            InspectorRow("Corners") {
+                                                Picker("Corners", selection: cornerStyleBinding(index: index)) {
+                                                    ForEach(CornerStyle.allCases) { Text($0.rawValue).tag($0) }
+                                                }.labelsHidden().pickerStyle(.menu)
                                             }
                                         }
-                                        Picker("Fill", selection: fillModeBinding(index: index)) {
-                                            ForEach(ShapeFillMode.allCases) { Text($0.rawValue).tag($0) }
-                                        }.pickerStyle(.segmented)
+                                        InspectorRow("Fill") {
+                                            Picker("Fill", selection: fillModeBinding(index: index)) {
+                                                ForEach(ShapeFillMode.allCases) { Text($0.rawValue).tag($0) }
+                                            }.labelsHidden().pickerStyle(.segmented)
+                                        }
                                         if selected.fillMode != .none {
                                             LabeledNumber("Fill %", value: fillPercentBinding(index: index))
                                         }
@@ -574,7 +617,9 @@ struct DesignStudio: View {
                     } else if draft.tool == .text {
                         GroupBox("New text style") {
                             VStack(alignment: .leading, spacing: 8) {
-                                FontChooser(selection: $draft.fontFamily, families: availableFontFamilies)
+                                InspectorRow("Font") {
+                                    FontChooser(selection: $draft.fontFamily, families: availableFontFamilies)
+                                }
                                 LabeledNumber("Point size", value: $draft.fontSizePoints)
                                 HStack(spacing: 6) {
                                     styleToggle("bold", help: "Bold", isOn: $draft.isBold)
@@ -596,20 +641,23 @@ struct DesignStudio: View {
                     if draft.image != nil {
                         Text(draft.imageName).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                         if draft.imageSelected {
-                            HStack {
+                            HStack(spacing: 10) {
                                 LabeledNumber("X", value: imageCoordinateBinding(axis: .x))
-                                LabeledNumber("Y", value: imageCoordinateBinding(axis: .y))
+                                LabeledNumber("Y", value: imageCoordinateBinding(axis: .y), labelWidth: 48)
                             }
                         }
-                        Picker("Picture conversion", selection: $draft.imageMode) {
-                            ForEach(PictureMode.allCases) { Text($0.rawValue).tag($0) }
+                        InspectorRow("Conversion") {
+                            Picker("Picture conversion", selection: $draft.imageMode) {
+                                ForEach(PictureMode.allCases) { Text($0.rawValue).tag($0) }
+                            }.labelsHidden().pickerStyle(.menu)
                         }
-                        HStack {
-                            Text("Width")
-                            Slider(value: $draft.imageWidth, in: 5...45, step: 1) { editing in
-                                if editing { draft.recordUndo() }
+                        InspectorRow("Width") {
+                            HStack(spacing: 8) {
+                                Slider(value: $draft.imageWidth, in: 5...45, step: 1) { editing in
+                                    if editing { draft.recordUndo() }
+                                }.accessibilityLabel("Picture width")
+                                Text("\(Int(draft.imageWidth)) mm").monospacedDigit().frame(width: 76, alignment: .trailing)
                             }
-                            Text("\(Int(draft.imageWidth)) mm").monospacedDigit().frame(width: 48, alignment: .trailing)
                         }
                         if draft.imageMode == .outline {
                             Text("Outline uses an edge scan. Grayscale and dither engrave image tones.")
@@ -623,21 +671,46 @@ struct DesignStudio: View {
                     }
 
                     Divider()
-                    HStack {
-                        Text("Max power")
-                        Slider(value: $draft.maxPower, in: 10...1000, step: 10)
-                        Text("S\(Int(draft.maxPower))").monospacedDigit().frame(width: 48, alignment: .trailing)
+                    InspectorRow("Material") {
+                        Picker("Material starting point", selection: Binding(
+                            get: { draft.materialPreset },
+                            set: { preset in
+                                draft.recordUndo()
+                                draft.materialPreset = preset
+                                if let settings = preset.settings {
+                                    draft.feedRate = settings.speed
+                                    draft.maxPower = settings.power
+                                }
+                            })) {
+                            ForEach(MaterialPreset.allCases) { preset in
+                                Text(preset.rawValue).tag(preset)
+                            }
+                        }.labelsHidden().pickerStyle(.menu)
                     }
-                    HStack {
-                        Text("Feed rate")
-                        Slider(value: $draft.feedRate, in: 100...1000, step: 50)
-                        Text("\(Int(draft.feedRate))").monospacedDigit().frame(width: 48, alignment: .trailing)
+                    Text("Hanboost T1 Pro starting values • speed mm/min • power S0–S1000")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    InspectorRow("Max power") {
+                        HStack(spacing: 8) {
+                            Slider(value: $draft.maxPower, in: 10...1000, step: 10) { editing in
+                                if editing { draft.recordUndo(); draft.materialPreset = .custom }
+                            }.accessibilityLabel("Max power")
+                            Text("S\(Int(draft.maxPower))").monospacedDigit().frame(width: 76, alignment: .trailing)
+                        }
+                    }
+                    InspectorRow("Feed rate") {
+                        HStack(spacing: 8) {
+                            Slider(value: $draft.feedRate, in: 100...1000, step: 50) { editing in
+                                if editing { draft.recordUndo(); draft.materialPreset = .custom }
+                            }.accessibilityLabel("Feed rate")
+                            Text("\(Int(draft.feedRate))").monospacedDigit().frame(width: 76, alignment: .trailing)
+                        }
                     }
                     if draft.image != nil {
-                        HStack {
-                            Text("Resolution")
-                            Slider(value: $draft.pixelsPerMM, in: 1...3, step: 0.5)
-                            Text("\(draft.pixelsPerMM, specifier: "%.1f") px/mm").monospacedDigit().frame(width: 82, alignment: .trailing)
+                        InspectorRow("Resolution") {
+                            HStack(spacing: 8) {
+                                Slider(value: $draft.pixelsPerMM, in: 1...3, step: 0.5).accessibilityLabel("Resolution")
+                                Text("\(draft.pixelsPerMM, specifier: "%.1f") px/mm").monospacedDigit().frame(width: 76, alignment: .trailing)
+                            }
                         }
                     }
                     if !draft.errorMessage.isEmpty {
@@ -653,7 +726,7 @@ struct DesignStudio: View {
                     } label: { Label("Generate & load G-code", systemImage: "doc.badge.arrow.up") }
                         .buttonStyle(.borderedProminent).tint(.orange)
                         .disabled(draft.elements.isEmpty && draft.image == nil)
-                }.frame(width: 290)
+                }.frame(width: 340)
 
                 DesignCanvas(elements: draft.elements, selectedID: draft.selectedID,
                              previewElement: draft.previewElement,
@@ -861,6 +934,7 @@ struct DesignStudio: View {
             draft.imagePreviewOrigin = nil
             draft.maxPower = project.maxPower
             draft.feedRate = project.feedRate
+            draft.materialPreset = .custom
             draft.pixelsPerMM = project.pixelsPerMM
             draft.selectedID = nil
             draft.previewElement = nil
@@ -1269,20 +1343,45 @@ struct DesignStudio: View {
     }
 }
 
+private struct InspectorRow<Content: View>: View {
+    let title: String
+    let labelWidth: CGFloat
+    let content: Content
+
+    init(_ title: String, labelWidth: CGFloat = 94, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.labelWidth = labelWidth
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .frame(width: labelWidth, alignment: .leading)
+            content
+        }
+        .font(.system(size: 13))
+    }
+}
+
 private struct LabeledNumber: View {
     let title: String
+    let labelWidth: CGFloat
     @Binding var value: Double
 
-    init(_ title: String, value: Binding<Double>) {
+    init(_ title: String, value: Binding<Double>, labelWidth: CGFloat = 94) {
         self.title = title
+        self.labelWidth = labelWidth
         self._value = value
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(title).font(.caption)
+        InspectorRow(title, labelWidth: labelWidth) {
             TextField(title, value: $value, format: .number.precision(.fractionLength(1)))
-                .textFieldStyle(.roundedBorder).frame(width: 72)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 68)
         }
     }
 }
