@@ -1,6 +1,6 @@
 # HanBurn
 
-**Version 0.3.8 · Apple Silicon macOS · Hanboost T1 / T1 Pro**
+**Version 0.3.9 · Apple Silicon macOS · Hanboost T1 / T1 Pro**
 
 HanBurn is a native macOS application for designing laser engravings, generating G-code and controlling a Hanboost T1. Connect by USB, the T1's own Wi-Fi hotspot or a 2.4 GHz home Wi-Fi network. Wi-Fi jobs are uploaded to the T1's SD card so the machine can run them directly.
 
@@ -29,7 +29,7 @@ HanBurn is an independently developed application for the T1, with support for t
 - Hanboost T1 or compatible T1 Pro with SD card available for Wi-Fi jobs.
 - A USB data cable for initial home Wi-Fi setup or USB serial operation.
 
-1. Obtain `HanBurn-0.3.8-Apple-Silicon.zip` from the project release or build the application from source.
+1. Obtain `HanBurn-0.3.9-Apple-Silicon.zip` from the project release or build the application from source.
 2. Extract the ZIP and move `HanBurn.app` to your Applications folder.
 3. Open HanBurn. The version number appears beside the name in the upper-left corner.
 4. Allow local network access if macOS requests it.
@@ -224,3 +224,7 @@ With the T1 connected over Wi-Fi and idle, select **SD card…**, choose a G-cod
 - **SD card browser:** selecting a file automatically downloads its G-code for an in-dialog preview. The T1's file date is shown when available. HanBurn shows the last confirmed print of the same SD filename and content from its own job records. The tested V1.0.6 firmware supplied empty date fields for all existing files.
 - **Job history:** open **History…** beside the machine controls to review jobs started through HanBurn, including outcomes, dates, recorded duration and programmed peak S / maximum F values. A USB stream is recorded as commands acknowledged. Confirmed SD completion requires a completion message followed by idle status. A stopped or interrupted job is recorded separately. Total finished job time is recorded elapsed time, and the T1 does not expose cumulative laser-on lifetime.
 - **Diagnostics:** choose **Tools → Diagnostics…**, review the report and save a text file for troubleshooting. On an idle Wi-Fi connection, HanBurn also reads technical controller statistics through ESP420. Reports exclude credentials, device and network addresses, filenames and G-code content.
+
+## What’s new in 0.3.9
+
+- Closing the final window quits HanBurn when no job is active. During an active job, HanBurn retains the controller connection and the Dock icon can reopen the main window.
