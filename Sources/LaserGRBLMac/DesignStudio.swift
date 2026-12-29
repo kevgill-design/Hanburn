@@ -93,6 +93,7 @@ struct DesignElement: Identifiable {
     var isBold = false
     var isItalic = false
     var isUnderline = false
+    var alignment: DesignTextAlignment = .left
     var strokeWidthMM: Double = 0.25
     var fillMode: ShapeFillMode = .none
     var fillPercent: Double = 50
@@ -122,6 +123,7 @@ private struct DesignElementFile: Codable {
     var isBold: Bool
     var isItalic: Bool
     var isUnderline: Bool
+    var alignment: DesignTextAlignment?
     var strokeWidthMM: Double
     var fillMode: ShapeFillMode
     var fillPercent: Double
@@ -136,6 +138,7 @@ private struct DesignElementFile: Codable {
         text = element.text; fontFamily = element.fontFamily
         fontSizePoints = element.fontSizePoints
         isBold = element.isBold; isItalic = element.isItalic; isUnderline = element.isUnderline
+        alignment = element.alignment
         strokeWidthMM = element.strokeWidthMM
         fillMode = element.fillMode; fillPercent = element.fillPercent
         borderStyle = element.borderStyle; cornerStyle = element.cornerStyle
@@ -148,6 +151,7 @@ private struct DesignElementFile: Codable {
                                     end: CGPoint(x: x2, y: y2), text: text)
         element.fontFamily = fontFamily; element.fontSizePoints = fontSizePoints
         element.isBold = isBold; element.isItalic = isItalic; element.isUnderline = isUnderline
+        element.alignment = alignment ?? .left
         element.strokeWidthMM = strokeWidthMM
         element.fillMode = fillMode; element.fillPercent = fillPercent
         element.borderStyle = borderStyle; element.cornerStyle = cornerStyle
@@ -158,6 +162,7 @@ private struct DesignElementFile: Codable {
 
 private struct DesignProjectFile: Codable {
     var formatVersion = 1
+    var quarterTurns: Int?
     var elements: [DesignElementFile]
     var imageData: Data?
     var imageName: String
@@ -349,8 +354,10 @@ private struct DesignHistoryState {
     var feedRate: Double
     var pixelsPerMM: Double
     var materialPreset: MaterialPreset
+    var selectedCustomMaterialID: UUID?
     var selectedID: UUID?
     var imageSelected: Bool
+    var quarterTurns: Int
 }
 
 @MainActor
@@ -372,6 +379,7 @@ final class DesignDraft: ObservableObject {
     @Published var feedRate = 300.0
     @Published var pixelsPerMM = 2.0
     @Published var showImagePicker = false
+    @Published var showCrop = false
     @Published var showSVGPicker = false
     @Published var errorMessage = ""
     @Published var selectedID: UUID?
@@ -382,12 +390,17 @@ final class DesignDraft: ObservableObject {
     @Published var isBold = false
     @Published var isItalic = false
     @Published var isUnderline = false
+    @Published var textAlignment: DesignTextAlignment = .left
+    @Published var quarterTurns = 0
     @Published var strokeWidthMM = 0.25
     @Published var fillMode: ShapeFillMode = .none
     @Published var fillPercent = 50.0
     @Published var borderStyle: BorderStyle = .solid
     @Published var cornerStyle: CornerStyle = .square
     @Published var materialPreset: MaterialPreset = .custom
+    @Published var selectedCustomMaterialID: UUID?
+    @Published var showMaterialPresets = false
+    let materialStore = MaterialPresetStore()
     private var undoHistory: [DesignHistoryState] = []
     private var redoHistory: [DesignHistoryState] = []
 
@@ -395,8 +408,28 @@ final class DesignDraft: ObservableObject {
         DesignHistoryState(elements: elements, image: image, imageName: imageName,
                            imageMode: imageMode, imageWidth: imageWidth, imageX: imageX, imageY: imageY,
                            maxPower: maxPower, feedRate: feedRate, pixelsPerMM: pixelsPerMM,
-                           materialPreset: materialPreset,
-                           selectedID: selectedID, imageSelected: imageSelected)
+                           materialPreset: materialPreset, selectedCustomMaterialID: selectedCustomMaterialID,
+                           selectedID: selectedID, imageSelected: imageSelected, quarterTurns: quarterTurns)
+    }
+
+    var materialSelection: String {
+        if let id = selectedCustomMaterialID { return "saved-" + id.uuidString }
+        return "builtin-" + materialPreset.rawValue
+    }
+
+    func selectMaterial(_ selection: String) {
+        if selection.hasPrefix("saved-"), let id = UUID(uuidString: String(selection.dropFirst(6))),
+           let preset = materialStore.presets.first(where: { $0.id == id }) {
+            recordUndo()
+            materialPreset = .custom
+            selectedCustomMaterialID = id
+            maxPower = preset.power; feedRate = preset.speed
+        } else if selection.hasPrefix("builtin-"), let preset = MaterialPreset(rawValue: String(selection.dropFirst(8))) {
+            recordUndo()
+            materialPreset = preset
+            selectedCustomMaterialID = nil
+            if let settings = preset.settings { feedRate = settings.speed; maxPower = settings.power }
+        }
     }
 
     func recordUndo() {
@@ -417,8 +450,10 @@ final class DesignDraft: ObservableObject {
         feedRate = state.feedRate
         pixelsPerMM = state.pixelsPerMM
         materialPreset = state.materialPreset
+        selectedCustomMaterialID = materialStore.presets.contains(where: { $0.id == state.selectedCustomMaterialID }) ? state.selectedCustomMaterialID : nil
         selectedID = state.selectedID
         imageSelected = state.imageSelected
+        quarterTurns = state.quarterTurns
         activeStart = nil
         activeEnd = nil
         previewElement = nil
@@ -445,6 +480,84 @@ final class DesignDraft: ObservableObject {
         guard let state = redoHistory.popLast() else { return }
         undoHistory.append(historyState())
         restore(state)
+    }
+
+    func rotate(clockwise: Bool) {
+        guard !elements.isEmpty || image != nil else { return }
+        recordUndo()
+        quarterTurns = (quarterTurns + (clockwise ? 1 : 3)) % 4
+    }
+
+    private static let clipboardType = NSPasteboard.PasteboardType("com.codex.hanburn.design-elements")
+
+    func copySelection(to board: NSPasteboard = .general) {
+        if imageSelected, let image {
+            board.clearContents()
+            board.writeObjects([image])
+            return
+        }
+        guard let selected = elements.first(where: { $0.id == selectedID }) else { return }
+        let copied = selected.groupID.map { id in elements.filter { $0.groupID == id } } ?? [selected]
+        guard let data = try? JSONEncoder().encode(copied.map(DesignElementFile.init)) else { return }
+        board.clearContents()
+        board.setData(data, forType: Self.clipboardType)
+    }
+
+    func pasteSelection(from board: NSPasteboard = .general) {
+        if let data = board.data(forType: Self.clipboardType),
+           let files = try? JSONDecoder().decode([DesignElementFile].self, from: data), !files.isEmpty {
+            var groups: [UUID: UUID] = [:]
+            var items = files.map { source -> DesignElement in
+                var file = source
+                file.id = UUID()
+                if let id = file.groupID {
+                    if groups[id] == nil { groups[id] = UUID() }
+                    file.groupID = groups[id]
+                }
+                return file.makeElement()
+            }
+            let bounds = items.reduce(CGRect.null) { bounds, item in
+                let itemBounds = item.tool == .text ? DesignTextLayout.make(item).bounds :
+                    CGRect(x: min(item.start.x, item.end.x), y: min(item.start.y, item.end.y),
+                           width: abs(item.start.x - item.end.x), height: abs(item.start.y - item.end.y))
+                return bounds.union(itemBounds)
+            }
+            let dx = min(2, max(0, 55 - bounds.maxX)), dy = min(2, max(0, 55 - bounds.maxY))
+            for index in items.indices {
+                items[index].start.x += dx; items[index].end.x += dx
+                items[index].start.y += dy; items[index].end.y += dy
+            }
+            recordUndo()
+            elements += items
+            selectedID = items.first?.id
+            imageSelected = false
+            tool = .select
+        } else if let pasted = NSImage(pasteboard: board) {
+            guard image == nil else { errorMessage = "Remove the current picture before pasting another."; return }
+            recordUndo()
+            image = pasted; imageName = "Pasted picture"
+            imageX = 5; imageY = 5; imageSelected = true; selectedID = nil; tool = .select
+        } else { errorMessage = "Copy a design object or picture before pasting." }
+    }
+
+    func fitImageToCanvas() {
+        guard let image else { return }
+        imageWidth = min(45, max(1, imageWidth))
+        let height = min(45, imageWidth * image.size.height / max(image.size.width, 1))
+        imageX = min(55 - imageWidth, max(0, imageX))
+        imageY = min(55 - height, max(0, imageY))
+    }
+
+    func cropImage(_ cropped: NSImage, region: CGRect) {
+        guard let old = image else { return }
+        recordUndo()
+        let oldWidth = imageWidth, oldHeight = min(45, oldWidth * old.size.height / max(old.size.width, 1))
+        image = cropped
+        imageWidth = max(1, min(45, oldWidth * region.width))
+        imageX = min(55 - imageWidth, max(0, imageX + oldWidth * region.minX))
+        let newHeight = min(45, imageWidth * cropped.size.height / max(cropped.size.width, 1))
+        imageY = min(55 - newHeight, max(0, imageY + oldHeight * (1 - region.maxY)))
+        imageSelected = true; selectedID = nil
     }
 
     func clearShapes() {
@@ -484,12 +597,17 @@ struct DesignStudio: View {
             }.padding(18)
             Divider()
             HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 5) {
                         Text("Tool").font(.caption).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         ForEach(DesignTool.allCases) { item in
-                            Button { draft.tool = item } label: {
+                            Button {
+                                draft.tool = item
+                                if item != .select { draft.selectedID = nil; draft.imageSelected = false }
+                            } label: {
                                 Image(systemName: item.symbol)
                                     .frame(width: 24, height: 22)
                                     .foregroundStyle(draft.tool == item ? .white : .primary)
@@ -505,8 +623,9 @@ struct DesignStudio: View {
                             .font(.caption).foregroundStyle(.secondary)
                     } else if draft.tool == .text {
                         InspectorRow("Text") {
-                            TextField("Text", text: $draft.text)
-                                .textFieldStyle(.roundedBorder)
+                            TextEditor(text: $draft.text)
+                                .font(.body).frame(height: 48)
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
                                 .accessibilityLabel("Text")
                         }
                         Text("Click the work area to place the text.")
@@ -527,6 +646,19 @@ struct DesignStudio: View {
                             Button("Deselect") { draft.selectedID = nil }
                         }
                     }
+                    HStack(spacing: 7) {
+                        Button { draft.copySelection() } label: { Label("Copy", systemImage: "doc.on.doc") }
+                            .disabled(draft.selectedID == nil && !draft.imageSelected)
+                        Button { draft.pasteSelection() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                        Spacer(minLength: 2)
+                        Button { draft.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
+                            .help("Rotate whole design 90° anticlockwise")
+                            .disabled(draft.elements.isEmpty && draft.image == nil)
+                        Button { draft.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
+                            .help("Rotate whole design 90° clockwise")
+                            .disabled(draft.elements.isEmpty && draft.image == nil)
+                        Text("\(draft.quarterTurns * 90)°").font(.caption).monospacedDigit()
+                    }
                     if let index = draft.elements.firstIndex(where: { $0.id == draft.selectedID }) {
                         let selected = draft.elements[index]
                         GroupBox(selected.groupID == nil ? "Edit selected \(selected.tool.rawValue.lowercased())" : "Edit SVG group") {
@@ -542,12 +674,21 @@ struct DesignStudio: View {
                                         LabeledNumber("Y", value: coordinateBinding(index: index, axis: .y), labelWidth: 48)
                                     }
                                     InspectorRow("Text") {
-                                        TextField("Text", text: textBinding(index: index))
-                                            .textFieldStyle(.roundedBorder)
+                                        TextEditor(text: textBinding(index: index))
+                                            .font(.body).frame(height: 48)
+                                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
                                             .accessibilityLabel("Text")
                                     }
                                     InspectorRow("Font") {
                                         FontChooser(selection: fontBinding(index: index), families: availableFontFamilies)
+                                    }
+                                    InspectorRow("Alignment") {
+                                        alignmentPicker(alignmentBinding(index: index))
+                                    }
+                                    emojiMenu { symbol in
+                                        if let target = draft.elements.firstIndex(where: { $0.id == selected.id }) {
+                                            draft.recordUndo(); draft.elements[target].text += symbol
+                                        }
                                     }
                                     LabeledNumber("Point size", value: pointSizeBinding(index: index))
                                     HStack(spacing: 6) {
@@ -620,6 +761,8 @@ struct DesignStudio: View {
                                 InspectorRow("Font") {
                                     FontChooser(selection: $draft.fontFamily, families: availableFontFamilies)
                                 }
+                                InspectorRow("Alignment") { alignmentPicker($draft.textAlignment) }
+                                emojiMenu { draft.text += $0 }
                                 LabeledNumber("Point size", value: $draft.fontSizePoints)
                                 HStack(spacing: 6) {
                                     styleToggle("bold", help: "Bold", isOn: $draft.isBold)
@@ -653,7 +796,7 @@ struct DesignStudio: View {
                         }
                         InspectorRow("Width") {
                             HStack(spacing: 8) {
-                                Slider(value: $draft.imageWidth, in: 5...45, step: 1) { editing in
+                                Slider(value: $draft.imageWidth, in: 1...45, step: 1) { editing in
                                     if editing { draft.recordUndo() }
                                 }.accessibilityLabel("Picture width")
                                 Text("\(Int(draft.imageWidth)) mm").monospacedDigit().frame(width: 76, alignment: .trailing)
@@ -663,6 +806,7 @@ struct DesignStudio: View {
                             Text("Outline uses an edge scan. Grayscale and dither engrave image tones.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        Button { draft.showCrop = true } label: { Label("Crop / mask…", systemImage: "crop") }
                         Button("Remove picture", role: .destructive) {
                             draft.recordUndo()
                             draft.image = nil; draft.imageName = ""
@@ -672,27 +816,15 @@ struct DesignStudio: View {
 
                     Divider()
                     InspectorRow("Material") {
-                        Picker("Material starting point", selection: Binding(
-                            get: { draft.materialPreset },
-                            set: { preset in
-                                draft.recordUndo()
-                                draft.materialPreset = preset
-                                if let settings = preset.settings {
-                                    draft.feedRate = settings.speed
-                                    draft.maxPower = settings.power
-                                }
-                            })) {
-                            ForEach(MaterialPreset.allCases) { preset in
-                                Text(preset.rawValue).tag(preset)
-                            }
-                        }.labelsHidden().pickerStyle(.menu)
+                        MaterialPresetPicker(draft: draft, store: draft.materialStore)
                     }
+                    Button { draft.showMaterialPresets = true } label: { Label("Save / manage presets…", systemImage: "plus.circle") }
                     Text("Hanboost T1 Pro starting values • speed mm/min • power S0–S1000")
                         .font(.caption2).foregroundStyle(.secondary)
                     InspectorRow("Max power") {
                         HStack(spacing: 8) {
                             Slider(value: $draft.maxPower, in: 10...1000, step: 10) { editing in
-                                if editing { draft.recordUndo(); draft.materialPreset = .custom }
+                                if editing { draft.recordUndo(); draft.materialPreset = .custom; draft.selectedCustomMaterialID = nil }
                             }.accessibilityLabel("Max power")
                             Text("S\(Int(draft.maxPower))").monospacedDigit().frame(width: 76, alignment: .trailing)
                         }
@@ -700,7 +832,7 @@ struct DesignStudio: View {
                     InspectorRow("Feed rate") {
                         HStack(spacing: 8) {
                             Slider(value: $draft.feedRate, in: 100...1000, step: 50) { editing in
-                                if editing { draft.recordUndo(); draft.materialPreset = .custom }
+                                if editing { draft.recordUndo(); draft.materialPreset = .custom; draft.selectedCustomMaterialID = nil }
                             }.accessibilityLabel("Feed rate")
                             Text("\(Int(draft.feedRate))").monospacedDigit().frame(width: 76, alignment: .trailing)
                         }
@@ -716,7 +848,9 @@ struct DesignStudio: View {
                     if !draft.errorMessage.isEmpty {
                         Text(draft.errorMessage).font(.caption).foregroundStyle(.red)
                     }
-                    Spacer(minLength: 0)
+                }
+                }
+                    Divider()
                     Button {
                         do {
                             let gcode = try makeGCode()
@@ -763,6 +897,7 @@ struct DesignStudio: View {
                     item.isBold = draft.isBold
                     item.isItalic = draft.isItalic
                     item.isUnderline = draft.isUnderline
+                item.alignment = draft.textAlignment
                     item.strokeWidthMM = draft.strokeWidthMM
                     draft.elements.append(item)
                     draft.selectedID = item.id
@@ -775,7 +910,7 @@ struct DesignStudio: View {
                     draft.recordUndo()
                     let aspect = draft.image.map { $0.size.height / max($0.size.width, 1) } ?? 1
                     draft.imageX = min(max(0, 55 - draft.imageWidth), max(0, point.x))
-                    draft.imageY = min(max(0, 55 - min(55, draft.imageWidth * aspect)), max(0, point.y))
+                    draft.imageY = min(max(0, 55 - min(45, draft.imageWidth * aspect)), max(0, point.y))
                     draft.imagePreviewOrigin = nil
                 },
                 onGroupPreview: { draft.previewGroupElements = $0 },
@@ -845,11 +980,19 @@ struct DesignStudio: View {
                 })
                     .frame(minWidth: 400, minHeight: 400)
                     .aspectRatio(1, contentMode: .fit)
+                    .rotationEffect(.degrees(Double(draft.quarterTurns * 90)))
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
             }.padding(18)
         }
         .frame(minWidth: 850, minHeight: 600)
+        .onChange(of: draft.imageWidth) { _ in draft.fitImageToCanvas() }
+        .sheet(isPresented: $draft.showMaterialPresets) {
+            MaterialPresetsView(draft: draft, store: draft.materialStore)
+        }
+        .sheet(isPresented: $draft.showCrop) {
+            if let image = draft.image { PictureCropView(image: image) { draft.cropImage($0, region: $1) } }
+        }
         .fileImporter(isPresented: $draft.showImagePicker, allowedContentTypes: [.image], allowsMultipleSelection: false) { result in
             guard case .success(let urls) = result, let url = urls.first else { return }
             let access = url.startAccessingSecurityScopedResource()
@@ -858,6 +1001,7 @@ struct DesignStudio: View {
                 draft.recordUndo()
                 draft.image = loaded; draft.imageName = url.lastPathComponent; draft.errorMessage = ""
                 draft.imageX = 5; draft.imageY = 5; draft.imageSelected = true
+                draft.fitImageToCanvas()
             } else { draft.errorMessage = "Could not read that image." }
         }
         .fileImporter(isPresented: $draft.showSVGPicker,
@@ -888,6 +1032,7 @@ struct DesignStudio: View {
         panel.nameFieldStringValue = "HanBurn-design.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let project = DesignProjectFile(
+            quarterTurns: draft.quarterTurns,
             elements: draft.elements.map(DesignElementFile.init),
             imageData: draft.image?.tiffRepresentation,
             imageName: draft.imageName,
@@ -923,6 +1068,7 @@ struct DesignStudio: View {
                 return
             }
             draft.elements = project.elements.map { $0.makeElement() }
+            draft.quarterTurns = ((project.quarterTurns ?? 0) % 4 + 4) % 4
             draft.undoHistoryReset()
             draft.image = project.imageData.flatMap { NSImage(data: $0) }
             draft.imageName = project.imageName
@@ -930,11 +1076,13 @@ struct DesignStudio: View {
             draft.imageWidth = project.imageWidth
             draft.imageX = project.imageX ?? 5
             draft.imageY = project.imageY ?? 5
+            draft.fitImageToCanvas()
             draft.imageSelected = false
             draft.imagePreviewOrigin = nil
             draft.maxPower = project.maxPower
             draft.feedRate = project.feedRate
             draft.materialPreset = .custom
+            draft.selectedCustomMaterialID = nil
             draft.pixelsPerMM = project.pixelsPerMM
             draft.selectedID = nil
             draft.previewElement = nil
@@ -975,7 +1123,7 @@ struct DesignStudio: View {
         }
         if let image = draft.image { result += try imageGCode(image) }
         result += ["M5", "M30"]
-        return result
+        return DesignRotation.commands(result, quarterTurns: draft.quarterTurns)
     }
 
     private func thickenedPaths(_ path: [CGPoint], widthMM: Double) -> [[CGPoint]] {
@@ -1062,7 +1210,7 @@ struct DesignStudio: View {
             if axis == .x { draft.imageX = min(55 - draft.imageWidth, max(0, value)) }
             else {
                 let aspect = draft.image.map { $0.size.height / max($0.size.width, 1) } ?? 1
-                draft.imageY = min(55 - min(55, draft.imageWidth * aspect), max(0, value))
+                draft.imageY = min(55 - min(45, draft.imageWidth * aspect), max(0, value))
             }
         })
     }
@@ -1154,6 +1302,28 @@ struct DesignStudio: View {
             .toggleStyle(.button).help(help)
     }
 
+    private func alignmentPicker(_ binding: Binding<DesignTextAlignment>) -> some View {
+        Picker("Text alignment", selection: binding) {
+            ForEach(DesignTextAlignment.allCases) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented)
+    }
+
+    private func alignmentBinding(index: Int) -> Binding<DesignTextAlignment> {
+        let id = draft.elements[index].id
+        return Binding(get: { draft.elements.first(where: { $0.id == id })?.alignment ?? .left }, set: { value in
+            guard let target = draft.elements.firstIndex(where: { $0.id == id }) else { return }
+            draft.recordUndo(); draft.elements[target].alignment = value
+        })
+    }
+
+    private func emojiMenu(_ onChoose: @escaping (String) -> Void) -> some View {
+        Menu {
+            ForEach(designEmojiSymbols, id: \.self) { symbol in
+                Button(symbol) { onChoose(symbol) }
+            }
+        } label: { Label("Emoji & symbols", systemImage: "face.smiling") }
+    }
+
     private func pointSizeBinding(index: Int) -> Binding<Double> {
         guard draft.elements.indices.contains(index) else { return .constant(12) }
         let id = draft.elements[index].id
@@ -1178,45 +1348,11 @@ struct DesignStudio: View {
     private enum Endpoint { case start, end }
 
     private func vectorPaths(for item: DesignElement) -> [[CGPoint]] {
-        let x0 = item.start.x, y0 = item.start.y
-        let x1 = item.end.x, y1 = item.end.y
         switch item.tool {
         case .select: return []
         case .line, .rectangle, .circle: return shapeBorderPaths(item)
-        case .text: return textPaths(item.text, origin: item.start, fontFamily: item.fontFamily,
-                                     pointSize: item.fontSizePoints, bold: item.isBold,
-                                     italic: item.isItalic, underline: item.isUnderline)
+        case .text: return DesignTextLayout.make(item).paths
         }
-    }
-
-    private func textPaths(_ string: String, origin: CGPoint, fontFamily: String, pointSize: Double,
-                           bold: Bool, italic: Bool, underline: Bool) -> [[CGPoint]] {
-        let sizeMM = pointSize * 25.4 / 72
-        let baseFont = CTFontCreateWithName(fontFamily as CFString, CGFloat(sizeMM), nil)
-        var traits: CTFontSymbolicTraits = []
-        if bold { traits.insert(.traitBold) }
-        if italic { traits.insert(.traitItalic) }
-        let font = CTFontCreateCopyWithSymbolicTraits(baseFont, CGFloat(sizeMM), nil, traits, traits) ?? baseFont
-        var cursor = origin.x
-        var paths: [[CGPoint]] = []
-        for character in string {
-            var chars = [UniChar(String(character).utf16.first ?? 32)]
-            var glyph = CGGlyph()
-            let success = CTFontGetGlyphsForCharacters(font, &chars, &glyph, 1)
-            if success, let cgPath = CTFontCreatePathForGlyph(font, glyph, nil) {
-                var transform = CGAffineTransform(translationX: cursor, y: origin.y)
-                let translated = cgPath.copy(using: &transform) ?? cgPath
-                paths += sampledPaths(translated)
-            }
-            var advance = CGSize.zero
-            _ = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &advance, 1)
-            cursor += max(Double(advance.width), sizeMM * 0.35)
-        }
-        if underline {
-            paths.append([CGPoint(x: origin.x, y: origin.y - sizeMM * 0.12),
-                          CGPoint(x: cursor, y: origin.y - sizeMM * 0.12)])
-        }
-        return paths
     }
 
     private func imageGCode(_ image: NSImage) throws -> [String] {
@@ -1237,8 +1373,10 @@ struct DesignStudio: View {
         let context = NSGraphicsContext(bitmapImageRep: bitmap)
         NSGraphicsContext.current = context
         context?.imageInterpolation = .high
+        NSColor.white.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: width, height: height)).fill()
         image.draw(in: NSRect(x: 0, y: 0, width: width, height: height), from: .zero,
-                   operation: .copy, fraction: 1)
+                   operation: .sourceOver, fraction: 1)
         context?.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
         var gray = (0..<height).flatMap { y in
@@ -1303,44 +1441,46 @@ struct DesignStudio: View {
         return result
     }
 
-    private func sampledPaths(_ path: CGPath) -> [[CGPoint]] {
-        var paths: [[CGPoint]] = []
-        var current: [CGPoint] = []
-        var currentPoint = CGPoint.zero
-        path.applyWithBlock { pointer in
-            let element = pointer.pointee
-            switch element.type {
-            case .moveToPoint:
-                if current.count > 1 { paths.append(current) }
-                current = [element.points[0]]; currentPoint = element.points[0]
-            case .addLineToPoint:
-                current.append(element.points[0]); currentPoint = element.points[0]
-            case .addQuadCurveToPoint:
-                let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1]
-                for step in 1...8 {
-                    let t = CGFloat(step) / 8, u = 1 - t
-                    current.append(CGPoint(x: u*u*p0.x + 2*u*t*p1.x + t*t*p2.x,
-                                           y: u*u*p0.y + 2*u*t*p1.y + t*t*p2.y))
-                }
-                currentPoint = p2
-            case .addCurveToPoint:
-                let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1], p3 = element.points[2]
-                for step in 1...10 {
-                    let t = CGFloat(step) / 10, u = 1 - t
-                    current.append(CGPoint(x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
-                                           y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y))
-                }
-                currentPoint = p3
-            case .closeSubpath:
-                if let first = current.first { current.append(first) }
-                if current.count > 1 { paths.append(current) }
-                current = []; currentPoint = .zero
-            @unknown default: break
+
+}
+
+func sampledDesignPaths(_ path: CGPath) -> [[CGPoint]] {
+    var paths: [[CGPoint]] = []
+    var current: [CGPoint] = []
+    var currentPoint = CGPoint.zero
+    path.applyWithBlock { pointer in
+        let element = pointer.pointee
+        switch element.type {
+        case .moveToPoint:
+            if current.count > 1 { paths.append(current) }
+            current = [element.points[0]]; currentPoint = element.points[0]
+        case .addLineToPoint:
+            current.append(element.points[0]); currentPoint = element.points[0]
+        case .addQuadCurveToPoint:
+            let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1]
+            for step in 1...8 {
+                let t = CGFloat(step) / 8, u = 1 - t
+                current.append(CGPoint(x: u*u*p0.x + 2*u*t*p1.x + t*t*p2.x,
+                                       y: u*u*p0.y + 2*u*t*p1.y + t*t*p2.y))
             }
+            currentPoint = p2
+        case .addCurveToPoint:
+            let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1], p3 = element.points[2]
+            for step in 1...10 {
+                let t = CGFloat(step) / 10, u = 1 - t
+                current.append(CGPoint(x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+                                       y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y))
+            }
+            currentPoint = p3
+        case .closeSubpath:
+            if let first = current.first { current.append(first) }
+            if current.count > 1 { paths.append(current) }
+            current = []; currentPoint = .zero
+        @unknown default: break
         }
-        if current.count > 1 { paths.append(current) }
-        return paths
     }
+    if current.count > 1 { paths.append(current) }
+    return paths
 }
 
 private struct InspectorRow<Content: View>: View {
@@ -1460,7 +1600,7 @@ private struct DesignCanvas: View {
                     let aspect = image.size.height / max(image.size.width, 1)
                     let origin = imagePreviewOrigin ?? imageOrigin
                     let widthMM = imageWidth
-                    let heightMM = min(55, widthMM * aspect)
+                    let heightMM = min(45, widthMM * aspect)
                     let w = side * widthMM / 55
                     let h = side * heightMM / 55
                     let imageRect = CGRect(x: rect.minX + side * origin.x / 55,
@@ -1655,7 +1795,7 @@ private struct DesignCanvas: View {
         guard let image else { return nil }
         let aspect = image.size.height / max(image.size.width, 1)
         let width = imageWidth
-        let height = min(55, width * aspect)
+        let height = min(45, width * aspect)
         let point = origin ?? imageOrigin
         return CGRect(x: point.x, y: point.y, width: width, height: height)
     }
@@ -1677,10 +1817,13 @@ private struct DesignCanvas: View {
         switch item.tool {
         case .select: return
         case .text:
-            let previewSize = max(6, CGFloat(item.fontSizePoints * 25.4 / 72) * side / 55)
-            let font = Font.custom(item.fontFamily, size: previewSize).weight(item.isBold ? .bold : .regular)
-            context.draw(Text(item.text).font(font).italic(item.isItalic).underline(item.isUnderline)
-                .foregroundColor(.orange), at: a, anchor: .bottomLeading)
+            let layout = DesignTextLayout.make(item)
+            var textPath = Path()
+            for points in layout.paths where points.count > 1 {
+                textPath.move(to: screen(points[0]))
+                for point in points.dropFirst() { textPath.addLine(to: screen(point)) }
+            }
+            context.stroke(textPath, with: .color(.orange), lineWidth: max(1, item.strokeWidthMM * side / 55))
             if selected {
                 let bounds = textBounds(item)
                 let tl = screen(CGPoint(x: bounds.minX, y: bounds.maxY))
@@ -1827,9 +1970,7 @@ private struct DesignCanvas: View {
     }
 
     private func textBounds(_ item: DesignElement) -> CGRect {
-        let height = item.fontSizePoints * 25.4 / 72
-        let width = max(height, Double(item.text.count) * height * 0.68)
-        return CGRect(x: item.start.x, y: item.start.y, width: width, height: height * 1.35)
+        DesignTextLayout.make(item).bounds
     }
 
     private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {

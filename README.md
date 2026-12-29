@@ -1,6 +1,6 @@
 # HanBurn
 
-**Version 0.3.5 · Apple Silicon macOS · Hanboost T1 / T1 Pro**
+**Version 0.3.8 · Apple Silicon macOS · Hanboost T1 / T1 Pro**
 
 HanBurn is a native macOS application for designing laser engravings, generating G-code and controlling a Hanboost T1. Connect by USB, the T1's own Wi-Fi hotspot or a 2.4 GHz home Wi-Fi network. Wi-Fi jobs are uploaded to the T1's SD card so the machine can run them directly.
 
@@ -9,11 +9,17 @@ HanBurn is an independently developed application for the T1, with support for t
 ## Features
 
 - USB serial G-code streaming and Wi-Fi job upload with live progress.
+- Browse and preview existing T1 SD-card G-code inside the file picker, then run a confirmed file directly from the card.
+- Local job history with outcome, elapsed time, recorded last-print dates and programmed settings.
+- Save and reuse custom material power/speed presets.
+- Review and export redacted diagnostics reports.
 - One-time home Wi-Fi setup over USB and wireless reconnection after a T1 power cycle.
-- A live **Connected / Not Connected** indicator based on responses from the printer.
+- A live **Connected / Not Connected** indicator and firmware version read from the printer.
+- T1 Wi-Fi scanning with signal strength and network security information.
 - Head movement, adjustable jog step, homing, hold, resume and job stop controls.
 - An editable 55 × 55 mm design workspace for lines, rectangles, circles and text.
 - Shape dimensions, position, borders, corners, fills and stroke thickness.
+- Multiline text alignment, engravable emoji and symbol palette, copy and paste, 90° whole-design rotation, picture crop and ellipse mask.
 - SVG import, picture engraving, material presets, G-code preview, save and load.
 - A version number in the main window, with the T1-inspired Finder and Dock icon.
 
@@ -23,7 +29,7 @@ HanBurn is an independently developed application for the T1, with support for t
 - Hanboost T1 or compatible T1 Pro with SD card available for Wi-Fi jobs.
 - A USB data cable for initial home Wi-Fi setup or USB serial operation.
 
-1. Obtain `HanBurn-0.3.5-Apple-Silicon.zip` from the project release or build the application from source.
+1. Obtain `HanBurn-0.3.8-Apple-Silicon.zip` from the project release or build the application from source.
 2. Extract the ZIP and move `HanBurn.app` to your Applications folder.
 3. Open HanBurn. The version number appears beside the name in the upper-left corner.
 4. Allow local network access if macOS requests it.
@@ -36,7 +42,7 @@ The supplied build uses an ad-hoc signature and is not an Apple-notarized distri
 
 1. Power on the T1 and connect its USB data port to your Mac. Leave the machine idle and disconnect any other controller application.
 2. In HanBurn, click **Wi-Fi Setup…**. Select the T1's USB serial port and click **Check T1**.
-3. Enter your 2.4 GHz home Wi-Fi network name (SSID) and password, then click **Join network**.
+3. Click **Scan networks** and choose a 2.4 GHz network detected by the T1, or enter its name (SSID) manually. Enter the password and click **Join network**.
 4. When the T1 reports its new home-network IP address, click **Use address**.
 5. Make sure your Mac is on the same home Wi-Fi network. Select **Wi-Fi** and click **Connect**. Wait for the green **Connected** badge.
 
@@ -176,6 +182,10 @@ HanBurn uses the local GRBL-compatible TCP port `8080`, the HTTP upload endpoint
 
 The Wi-Fi controller protocol is unencrypted and intended for a trusted local network.
 
+### License
+
+HanBurn is distributed under the GNU General Public License, version 3. See [LICENSE](LICENSE).
+
 ### Third-party software
 
 HanBurn uses [ORSSerialPort](https://github.com/armadsen/ORSSerialPort) for macOS USB serial communication. Its license is included in `ORSSerialPort-LICENSE.txt` and in built application bundles.
@@ -185,3 +195,32 @@ HanBurn uses [ORSSerialPort](https://github.com/armadsen/ORSSerialPort) for macO
 - Step and Home are aligned with their corresponding jog-control rows.
 - The design inspector has matching label and field typography, consistent numeric columns and tidier geometry and style controls.
 - The console view selector fits without wrapping its label.
+
+## What’s new in 0.3.6
+
+- Show the T1 firmware version in the connection status and Wi-Fi Setup.
+- Scan nearby 2.4 GHz Wi-Fi networks from Wi-Fi Setup, with signal strength and security information. Manual SSID entry remains available.
+- Browse and preview SD card jobs for repeat engraving.
+- Align text, add engravable symbols, rotate the entire design, crop and mask pictures, and copy/paste design objects.
+
+### SD card repeat jobs
+
+With the T1 connected over Wi-Fi and idle, select **SD card…**, choose a G-code file and click **Load preview**. The main window shows the downloaded G-code preview and SD card filename. **Start job** uses the normal position confirmation, and verifies that the file on the card still matches the preview before starting it directly. No repeat job is started by selecting or previewing a file. The picker supports root-level `.nc`, `.gcode` and `.gc` files with simple ASCII filenames.
+
+### Design tools
+
+- Select a text object to edit its content and set **Left**, **Centre** or **Right** alignment relative to its text anchor. New text can contain multiple lines and emoji-style symbols from the **Emoji & symbols** menu.
+- Use the two rotation buttons to turn the whole 55 × 55 mm design clockwise or anticlockwise by 90 degrees around the centre of the work area. The design preview and generated G-code use the same rotation. Object coordinates in the inspector refer to the design’s local coordinate system.
+- Select an object or SVG group and use **Copy** and **Paste** to duplicate it. Picture copy and paste are also supported where the design has an empty picture slot.
+- Import a picture and use **Crop / mask…** to trim any side or apply an elliptical mask. Undo restores the previous picture.
+
+## What’s new in 0.3.7
+
+- Saving G-code updates the job filename displayed in the main window after the file has been written successfully. The preview continues to show the saved job. Saving a selected SD card job creates a local G-code copy.
+
+## What's new in 0.3.8
+
+- **Custom material presets:** set power and feed rate, click **Save / manage presets…** in the designer and save a name. Select saved presets in the Material menu. Update or remove them in the preset manager. Presets are stored on this Mac.
+- **SD card browser:** selecting a file automatically downloads its G-code for an in-dialog preview. The T1's file date is shown when available. HanBurn shows the last confirmed print of the same SD filename and content from its own job records. The tested V1.0.6 firmware supplied empty date fields for all existing files.
+- **Job history:** open **History…** beside the machine controls to review jobs started through HanBurn, including outcomes, dates, recorded duration and programmed peak S / maximum F values. A USB stream is recorded as commands acknowledged. Confirmed SD completion requires a completion message followed by idle status. A stopped or interrupted job is recorded separately. Total finished job time is recorded elapsed time, and the T1 does not expose cumulative laser-on lifetime.
+- **Diagnostics:** choose **Tools → Diagnostics…**, review the report and save a text file for troubleshooting. On an idle Wi-Fi connection, HanBurn also reads technical controller statistics through ESP420. Reports exclude credentials, device and network addresses, filenames and G-code content.

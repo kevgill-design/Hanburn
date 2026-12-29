@@ -1,0 +1,17 @@
+# Swift Package Manager and Xcode build/cache files
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Packaged macOS builds
+*.app/
+*.zip
+
+# Local macOS files and captures
+.DS_Store
+*.pcap
+*.pcapng
+.env
+.env.*

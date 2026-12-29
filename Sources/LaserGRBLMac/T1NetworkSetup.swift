@@ -22,6 +22,8 @@ final class T1NetworkSetup: ObservableObject {
     @Published private(set) var activeMode = ""
     @Published private(set) var address = ""
     @Published private(set) var tcpPort = "8080"
+    @Published private(set) var firmwareVersion: String?
+    @Published private(set) var networks: [T1WiFiNetwork] = []
     @Published private(set) var status = "Connect the idle T1 to the Mac using its USB data port."
     @Published var ssid = ""
     @Published var password = ""
@@ -88,6 +90,36 @@ final class T1NetworkSetup: ObservableObject {
             close()
             status = error.localizedDescription
         }
+    }
+
+    func scanNetworks() async {
+        guard checked, !busy else { return }
+        busy = true
+        defer { busy = false }
+        networks = []
+        status = "Scanning for 2.4 GHz Wi-Fi networks…"
+        do {
+            try await requireIdle()
+            // ESP410 may return an empty AP_LIST while an asynchronous scan runs.
+            for attempt in 0..<6 {
+                if attempt > 0 { try await Task.sleep(for: .seconds(1.5)) }
+                let reply = try await command("[ESP410]", label: "Wi-Fi scan", timeout: 10)
+                let results = try T1ControllerInfo.wifiNetworks(in: reply)
+                if !results.isEmpty {
+                    networks = results
+                    status = "Found \(results.count) Wi-Fi networks. Select one or enter the name yourself."
+                    return
+                }
+            }
+            status = "No Wi-Fi networks found. Try scanning again or enter the name manually."
+        } catch {
+            status = "Wi-Fi scan unavailable. \(error.localizedDescription) You can enter the network name manually."
+        }
+    }
+
+    func selectNetwork(_ network: T1WiFiNetwork) {
+        if ssid != network.ssid { password = "" }
+        ssid = network.ssid
     }
 
     func joinNetwork() async {
@@ -164,6 +196,7 @@ final class T1NetworkSetup: ObservableObject {
         guard Self.isT1Identity(identity) else {
             throw NetworkSetupError.unrecognized
         }
+        firmwareVersion = T1ControllerInfo.firmwareVersion(in: identity)
         _ = try await readSetting("ESP110")
         ipMode = try await readSetting("ESP102")
         let port = try await readSetting("ESP131")
@@ -268,6 +301,8 @@ final class T1NetworkSetup: ObservableObject {
     func close() {
         usbOpen = false
         checked = false
+        firmwareVersion = nil
+        networks = []
         buffer = ""
         serial.close()
     }
@@ -294,15 +329,39 @@ struct T1NetworkSetupView: View {
             }
             if setup.checked {
                 GroupBox("Current connection") {
-                    HStack {
-                        Label(setup.activeMode == "STA" ? "Home network (STA)" : setup.activeMode == "AP" ? "T1 hotspot (AP)" : "Wi-Fi offline", systemImage: "wifi")
-                        Spacer()
-                        Text("\(setup.address):\(setup.tcpPort)").monospacedDigit().textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(setup.activeMode == "STA" ? "Home network (STA)" : setup.activeMode == "AP" ? "T1 hotspot (AP)" : "Wi-Fi offline", systemImage: "wifi")
+                            Spacer()
+                            Text("\(setup.address):\(setup.tcpPort)").monospacedDigit().textSelection(.enabled)
+                        }
+                        HStack {
+                            Text("Firmware").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(setup.firmwareVersion ?? "Unavailable").monospacedDigit().textSelection(.enabled)
+                        }.font(.callout)
                     }.padding(.vertical, 4)
                 }
             }
             GroupBox("Join your home Wi-Fi") {
                 VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 8) {
+                        Button { Task { await setup.scanNetworks() } } label: {
+                            Label("Scan networks", systemImage: "wifi")
+                        }.disabled(!setup.checked || setup.busy)
+                        if !setup.networks.isEmpty {
+                            Menu("Choose network…") {
+                                ForEach(setup.networks) { network in
+                                    Button {
+                                        setup.selectNetwork(network)
+                                    } label: {
+                                        Text(network.ssid + (network.description.isEmpty ? "" : " — " + network.description))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer()
+                    }
                     TextField("Network name (SSID)", text: $setup.ssid)
                     SecureField("Wi-Fi password", text: $setup.password)
                     Text("Use a 2.4 GHz Wi-Fi network. The password is sent to the T1 and is not saved in HanBurn.")

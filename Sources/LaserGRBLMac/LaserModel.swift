@@ -86,6 +86,8 @@ final class LaserModel: ObservableObject {
     @Published var connected = false
     @Published var connecting = false
     @Published private(set) var printerConnected = false
+    @Published private(set) var firmwareVersion: String?
+    @Published private(set) var readingFirmware = false
     @Published var fileName = "No G-code loaded"
     @Published var lines: [String] = []
     @Published var motions: [Motion] = []
@@ -101,6 +103,13 @@ final class LaserModel: ObservableObject {
     @Published var showDesignStudio = false
     @Published var showWiFiSetup = false
     @Published var showHomeReconnect = false
+    @Published var showSDCard = false
+    @Published var showJobHistory = false
+    @Published var showDiagnostics = false
+    let jobHistory = JobHistoryStore()
+    private var activeHistoryID: UUID?
+    @Published private(set) var selectedSDFile: T1SDFile?
+    private var selectedSDData: Data?
     let designDraft = DesignDraft()
     @Published var jobBlocked = false
     @Published var controllerReady = false
@@ -147,6 +156,8 @@ final class LaserModel: ObservableObject {
     private var lastPrinterReply: Date?
     private var connectionCheckStartedAt = Date()
     private var waitingForStartupBanner = false
+    private var firmwareQueryAttempted = false
+    private var firmwareRequestID: UUID?
     private var cancellables = Set<AnyCancellable>()
 
     init() {
@@ -177,6 +188,7 @@ final class LaserModel: ObservableObject {
         if lines.isEmpty { return "Load a G-code file." }
         if isSending { return "A job is already running." }
         if jobBlocked { return "Reset or reconnect after the previous stream stopped." }
+        if readingFirmware { return "Reading printer firmware." }
         if !controllerReady { return "Waiting for the controller to become ready." }
         return nil
     }
@@ -210,14 +222,36 @@ final class LaserModel: ObservableObject {
         if !portNames.contains(selectedPort) { selectedPort = portNames.first ?? "" }
     }
 
+    var canBrowseSDCard: Bool {
+        connectionMode == .wifi && printerConnected && wifiIdle && controllerReady &&
+            !readingFirmware && !isSending && !waitingForAck && !jobBlocked
+    }
+
+    func loadSDCardFile(_ file: T1SDFile, data: Data) {
+        guard canBrowseSDCard, let text = String(data: data, encoding: .utf8) else {
+            status = "Connect to the idle T1 before loading an SD file."
+            return
+        }
+        let commands = GCodePreview.commandLines(in: text)
+        guard !commands.isEmpty else { status = "The SD file contains no G-code."; return }
+        useGeneratedGCode(commands, fileName: file.name)
+        selectedSDFile = file
+        selectedSDData = data
+        status = "Loaded SD file \(file.name). Review the preview, then use Start job to run it from the card."
+    }
+
+    private func clearSDSelection() {
+        selectedSDFile = nil
+        selectedSDData = nil
+    }
+
     func load(url: URL) {
         do {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let text = try String(contentsOf: url, encoding: .utf8)
-            lines = text.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && !$0.hasPrefix(";") && !$0.hasPrefix("(") }
+            clearSDSelection()
+            lines = GCodePreview.commandLines(in: text)
             fileName = url.lastPathComponent
             motions = GCodePreview.parse(lines)
             updateJobEstimate()
@@ -229,6 +263,7 @@ final class LaserModel: ObservableObject {
     }
 
     func useGeneratedGCode(_ generated: [String], fileName: String) {
+        clearSDSelection()
         lines = generated
         self.fileName = fileName
         motions = GCodePreview.parse(generated)
@@ -247,9 +282,15 @@ final class LaserModel: ObservableObject {
         panel.nameFieldStringValue = fileName.hasSuffix(".nc") ? fileName : fileName + ".nc"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
-            status = "Saved G-code to \(url.path)"
+            try saveGCode(to: url)
         } catch { status = "Could not save G-code: \(error.localizedDescription)" }
+    }
+
+    func saveGCode(to url: URL) throws {
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        clearSDSelection()
+        fileName = url.lastPathComponent
+        status = "Saved G-code to \(url.path)"
     }
 
     func toggleConnection() {
@@ -355,9 +396,39 @@ final class LaserModel: ObservableObject {
     }
 
     private func beginConnectionCheck() {
+        firmwareVersion = nil
+        readingFirmware = false
+        firmwareQueryAttempted = false
+        firmwareRequestID = nil
         printerConnected = false
         lastPrinterReply = nil
         connectionCheckStartedAt = Date()
+    }
+
+    private func readFirmwareIfNeeded() {
+        guard connected, printerConnected, controllerReady, !firmwareQueryAttempted,
+              !isSending, !waitingForAck, !jobBlocked else { return }
+        firmwareQueryAttempted = true
+        readingFirmware = true
+        let requestID = UUID()
+        firmwareRequestID = requestID
+        appendConsole("> $I")
+        write("$I\n") { [weak self] _, error in
+            guard let self, self.firmwareRequestID == requestID, let error else { return }
+            self.firmwareRequestID = nil
+            self.readingFirmware = false
+            self.status = "Could not read firmware: \(error)"
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, self.firmwareRequestID == requestID, self.readingFirmware else { return }
+            self.firmwareRequestID = nil
+            self.readingFirmware = false
+            // A missing acknowledgement leaves the command channel ambiguous.
+            // Require a fresh session before sending movement or job commands.
+            self.jobBlocked = true
+            self.status = "Firmware query timed out. Reconnect to the T1 before sending commands."
+        }
     }
 
     private func recordPrinterReply() {
@@ -387,7 +458,9 @@ final class LaserModel: ObservableObject {
     }
 
     private func connectionClosed(_ message: String) {
+        finishHistory(.unconfirmed)
         let sdMayBeRunning = sdStartSent
+        clearSDSelection()
         clearSDJob()
         if isSending || waitingForAck { jobBlocked = true }
         connectionID = UUID()
@@ -412,6 +485,18 @@ final class LaserModel: ObservableObject {
         }
     }
 
+    private func beginHistory(name: String, sdFilename: String? = nil, data: Data? = nil) {
+        finishHistory(.unconfirmed)
+        activeHistoryID = jobHistory.begin(name: name, sdFilename: sdFilename, fileData: data,
+                                          connection: connectionMode.rawValue, firmware: firmwareVersion, lines: lines)
+    }
+
+    private func finishHistory(_ outcome: JobOutcome) {
+        guard let id = activeHistoryID else { return }
+        jobHistory.finish(id, outcome: outcome)
+        activeHistoryID = nil
+    }
+
     func start() {
         guard !jobBlocked else {
             status = "Job is blocked after a missing acknowledgement. Reset the controller before starting again."
@@ -419,7 +504,7 @@ final class LaserModel: ObservableObject {
         }
         guard printerConnected, !lines.isEmpty else { status = "Connect to the printer and load a G-code file first."; return }
         guard controllerReady else { status = "Waiting for a fresh GRBL banner or Idle status before starting."; return }
-        guard !isSending, !waitingForAck else { return }
+        guard !isSending, !waitingForAck, !readingFirmware else { return }
         if connectionMode == .wifi {
             startSDJob()
             return
@@ -427,6 +512,7 @@ final class LaserModel: ObservableObject {
         if nextLine >= lines.count { nextLine = 0; sent = 0 }
         elapsedJobSeconds = 0
         isSending = true
+        beginHistory(name: fileName)
         status = "Sending G-code. Keep the machine attended."
         Task { @MainActor [weak self] in
             while let self, self.isSending {
@@ -440,7 +526,10 @@ final class LaserModel: ObservableObject {
 
     private func startSDJob() {
         guard wifiIdle else { status = "Wait for the T1 to become idle before uploading a job."; return }
-        let filename = "hanburn_" + UUID().uuidString.prefix(8).uppercased() + ".nc"
+        let jobName = fileName
+        let existingFile = selectedSDFile
+        let previewData = selectedSDData
+        let filename = existingFile?.name ?? "hanburn_" + UUID().uuidString.prefix(8).uppercased() + ".nc"
         let data = Data((lines.joined(separator: "\n") + "\n").utf8)
         let host = wifiHost.trimmingCharacters(in: .whitespacesAndNewlines)
         clearSDJob()
@@ -449,19 +538,25 @@ final class LaserModel: ObservableObject {
         sent = 0
         elapsedJobSeconds = 0
         isSending = true
-        status = "Uploading G-code to the T1's SD card…"
-        appendConsole("Uploading \(filename) (\(data.count) bytes)")
+        status = existingFile != nil ? "Checking the selected SD card file…" : "Uploading G-code to the T1's SD card…"
+        if existingFile == nil { appendConsole("Uploading \(filename) (\(data.count) bytes)") }
         sdUploadTask = Task { [weak self] in
             do {
-                try await T1SDUpload.upload(host: host, filename: filename, gcode: data)
+                if let existingFile {
+                    let currentData = try await T1SDCard.download(host: host, file: existingFile)
+                    guard currentData == previewData else { throw T1SDCardError.changed }
+                } else {
+                    try await T1SDUpload.upload(host: host, filename: filename, gcode: data)
+                }
                 guard let self, !Task.isCancelled, self.connected, self.sdFilename == filename else { return }
                 guard self.wifiIdle else {
                     self.stopSDJob("The T1 is no longer idle. Uploaded file was not started.")
                     return
                 }
+                self.beginHistory(name: jobName, sdFilename: filename, data: previewData ?? data)
                 self.sdStartSent = true
                 self.controllerReady = false
-                self.status = "File uploaded. Waiting for the T1 to start engraving…"
+                self.status = "SD file ready. Waiting for the T1 to start engraving…"
                 let command = "[ESP220]/" + filename
                 self.appendConsole("> " + command)
                 self.wifi.write(command + "\n") { [weak self] _, error in
@@ -480,7 +575,7 @@ final class LaserModel: ObservableObject {
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.sdFilename == filename else { return }
-                self.stopSDJob("SD job upload failed: \(error.localizedDescription)")
+                self.stopSDJob("Could not prepare SD job: \(error.localizedDescription)")
             }
         }
     }
@@ -495,6 +590,7 @@ final class LaserModel: ObservableObject {
     }
 
     private func stopSDJob(_ message: String) {
+        finishHistory(.unconfirmed)
         let mayBeRunning = sdStartSent
         clearSDJob()
         isSending = false
@@ -519,6 +615,7 @@ final class LaserModel: ObservableObject {
             sent = min(lines.count, Int(sdProgress * Double(lines.count)))
             if !sdFinished { status = "Engraving from SD card — \(Int(sdProgress * 100))% complete." }
         } else if sdFinished && wifiIdle {
+            finishHistory(.completed)
             sdProgress = 1
             sent = lines.count
             clearSDJob()
@@ -554,7 +651,7 @@ final class LaserModel: ObservableObject {
     }
 
     private func sendManualCommand(_ command: String, status message: String) {
-        guard printerConnected, controllerReady, !isSending, !waitingForAck, !jobBlocked else {
+        guard printerConnected, controllerReady, !isSending, !waitingForAck, !readingFirmware, !jobBlocked else {
             status = "Head controls are unavailable while a job is active or the controller needs reset."
             return
         }
@@ -591,6 +688,7 @@ final class LaserModel: ObservableObject {
 
     func reset() {
         guard connected else { return }
+        finishHistory(.stopped)
         if connectionMode == .wifi { clearSDJob(); sdProgress = 0; wifiIdle = false }
         write(String(UnicodeScalar(0x18)!))
         isSending = false; waitingForAck = false
@@ -631,6 +729,7 @@ final class LaserModel: ObservableObject {
                         guard self.waitingCommandID == commandID else { return }
                         self.waitingForAck = false
                         self.waitingCommandID = nil
+                        self.finishHistory(.failed)
                         self.isSending = false
                         self.jobBlocked = true
                         self.status = "Write failed for \(command): \(error)"
@@ -648,12 +747,14 @@ final class LaserModel: ObservableObject {
                       self.waitingCommandID == commandID else { return }
                 self.waitingForAck = false
                 self.waitingCommandID = nil
+                self.finishHistory(.unconfirmed)
                 self.isSending = false
                 self.jobBlocked = true
                 self.status = "No GRBL acknowledgement received for: \(command). Job stream stopped."
             }
             return
         }
+        finishHistory(.streamed)
         isSending = false
         let observedRatio = elapsedJobSeconds / max(1, estimatedJobSeconds)
         let updatedCalibration = min(4, max(0.5, timingCalibration * (0.7 + 0.3 * observedRatio)))
@@ -664,6 +765,7 @@ final class LaserModel: ObservableObject {
     private func receive(_ text: String) {
         guard connected else { return }
         receiveBuffer += text
+        var sawIdleReport = false
         while let end = receiveBuffer.firstIndex(where: \.isNewline) {
             let rawRow = String(receiveBuffer[..<end])
             let row = String(rawRow.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
@@ -681,8 +783,26 @@ final class LaserModel: ObservableObject {
             let isBanner = lower.range(of: #"grbl\s+1\.1"#, options: .regularExpression) != nil
             let isAcknowledgement = lower.range(of: #"(?<![a-z])ok$"#, options: .regularExpression) != nil
             let isControllerError = lower.hasPrefix("error:") || lower.hasPrefix("alarm:")
+            if isStatusReport {
+                sawIdleReport = lower.hasPrefix("<idle") && !lower.contains("|sd:")
+            }
             if isStatusReport || isBanner || isAcknowledgement || isControllerError || lower.contains("sd print finish!") {
                 recordPrinterReply()
+            }
+            if readingFirmware {
+                if let version = T1ControllerInfo.firmwareVersion(in: row),
+                   firmwareVersion == nil || version.hasPrefix("V") {
+                    firmwareVersion = version
+                }
+                if isAcknowledgement {
+                    if firmwareVersion != nil { readingFirmware = false; firmwareRequestID = nil }
+                    continue
+                }
+                if lower.hasPrefix("error:") {
+                    readingFirmware = false
+                    firmwareRequestID = nil
+                    continue
+                }
             }
             if connectionMode == .wifi {
                 if lower.contains("sd print finish!"), sdStartSent {
@@ -708,6 +828,7 @@ final class LaserModel: ObservableObject {
                 // lost; do not treat the boot sequence's trailing `ok` as its
                 // acknowledgement or continue sending into a reinitialized
                 // controller.
+                finishHistory(.unconfirmed)
                 isSending = false
                 clearSDJob()
                 waitingForAck = false
@@ -751,6 +872,7 @@ final class LaserModel: ObservableObject {
                 controllerReady = true
                 acknowledgeCurrentCommand()
             } else if isControllerError {
+                finishHistory(.failed)
                 clearSDJob()
                 waitingForAck = false; waitingCommandID = nil; isSending = false; jobBlocked = true
                 waitingForManualAck = false
@@ -763,9 +885,8 @@ final class LaserModel: ObservableObject {
         // Some T1 responses arrive without CR/LF. First consume complete
         // lines above, then look for one standalone acknowledgement in the
         // remaining tail so the same `ok` cannot advance two commands.
-        guard connectionMode == .usb else { return }
         let ackPattern = #"(?i)(?<![a-z])ok(?![a-z])"#
-        if let range = receiveBuffer.range(of: ackPattern, options: .regularExpression) {
+        if connectionMode == .usb, let range = receiveBuffer.range(of: ackPattern, options: .regularExpression) {
             let prefix = String(receiveBuffer[..<range.lowerBound])
             if !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { appendConsole(prefix) }
             let match = String(receiveBuffer[range])
@@ -773,8 +894,13 @@ final class LaserModel: ObservableObject {
             receiveBuffer.removeSubrange(range)
             recordPrinterReply()
             controllerReady = true
-            acknowledgeCurrentCommand()
+            if readingFirmware {
+                if firmwareVersion != nil { readingFirmware = false; firmwareRequestID = nil }
+            } else {
+                acknowledgeCurrentCommand()
+            }
         }
+        if sawIdleReport { readFirmwareIfNeeded() }
     }
 
     private func acknowledgeCurrentCommand() {
@@ -802,6 +928,12 @@ final class LaserModel: ObservableObject {
 }
 
 enum GCodePreview {
+    static func commandLines(in text: String) -> [String] {
+        text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix(";") && !$0.hasPrefix("(") }
+    }
+
     static func parse(_ lines: [String]) -> [Motion] {
         var x = 0.0, y = 0.0
         var result: [Motion] = [Motion(id: 0, x: 0, y: 0, rapid: true)]

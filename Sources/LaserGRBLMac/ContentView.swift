@@ -67,9 +67,18 @@ struct ContentView: View {
                     Text(model.connecting ? "Connecting…" : "Waiting for printer reply…")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if model.printerConnected {
+                    if let firmware = model.firmwareVersion {
+                        Label("Firmware \(firmware)", systemImage: "cpu")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false).help("T1 firmware: \(firmware)")
+                    } else if model.readingFirmware {
+                        Text("Reading firmware…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if model.connectionMode == .wifi {
-                    Label("Connect your Mac and T1 to the same Wi-Fi network. Jobs upload to the T1's SD card.", systemImage: "wifi")
+                    Label("Wi-Fi jobs use the T1’s SD card.", systemImage: "wifi")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Reconnect to home Wi-Fi…") { model.showHomeReconnect = true }
                         .help("Reactivate the saved home network after power-up, without USB")
@@ -85,10 +94,14 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("JOB FILE").font(.caption2.bold()).foregroundStyle(.secondary)
+                            Text(model.selectedSDFile == nil ? "JOB FILE" : "SD CARD FILE").font(.caption2.bold()).foregroundStyle(.secondary)
                             Text(model.fileName).lineLimit(1).truncationMode(.middle).font(.headline)
                         }
                         Spacer()
+                        if model.connectionMode == .wifi {
+                            Button("SD card…") { model.showSDCard = true }
+                                .disabled(!model.canBrowseSDCard)
+                        }
                         Button("Design…") { model.showDesignStudio = true }.disabled(model.isSending)
                         Button("Save G-code…") { model.saveGCode() }.disabled(model.lines.isEmpty)
                         Button("Open G-code…") { model.showImporter = true }.disabled(model.isSending)
@@ -110,15 +123,17 @@ struct ContentView: View {
                     HStack {
                         Text("Machine controls").font(.title3.bold())
                         Spacer()
-                        Menu("Recovery") {
+                        Button("History…") { model.showJobHistory = true }
+                        Menu("Tools") {
+                            Button("Diagnostics…") { model.showDiagnostics = true }
+                            Divider()
                             Button("Reset controller", role: .destructive) { model.reset() }
+                                .disabled(!model.connected || model.isSending)
                         }.fixedSize()
-                            .help("Soft-reset the controller to recover from a stuck job or alarm.")
-                            .disabled(!model.connected || model.isSending)
                     }
                     HStack(spacing: 10) {
                         Button { model.showHomingPrompt = true } label: { Label("Start job", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent).tint(.orange).disabled(!model.printerConnected || !model.controllerReady || model.lines.isEmpty || model.isSending || model.jobBlocked)
+                            .buttonStyle(.borderedProminent).tint(.orange).disabled(!model.printerConnected || !model.controllerReady || model.readingFirmware || model.lines.isEmpty || model.isSending || model.jobBlocked)
                         Button { model.hold() } label: { Label("Hold", systemImage: "pause.fill") }.disabled(!model.connected)
                         Button { model.resume() } label: { Label("Resume", systemImage: "playpause.fill") }.disabled(!model.printerConnected)
                     }
@@ -225,6 +240,17 @@ struct ContentView: View {
         .sheet(isPresented: $model.showDesignStudio) {
             DesignStudio(draft: model.designDraft) { gcode, name in model.useGeneratedGCode(gcode, fileName: name) }
         }
+        .sheet(isPresented: $model.showJobHistory) {
+            JobHistoryView(history: model.jobHistory)
+        }
+        .sheet(isPresented: $model.showDiagnostics) {
+            DiagnosticsView(model: model)
+        }
+        .sheet(isPresented: $model.showSDCard) {
+            T1SDCardView(host: model.wifiHost, history: model.jobHistory) { file, data in
+                model.loadSDCardFile(file, data: data)
+            }
+        }
         .sheet(isPresented: $model.showWiFiSetup) {
             T1NetworkSetupView { address, port in
                 model.useWiFiAddress(address, port: port)
@@ -247,7 +273,7 @@ struct ContentView: View {
     }
 
     private var headControlsAvailable: Bool {
-        model.printerConnected && model.controllerReady && !model.isSending && !model.jobBlocked
+        model.printerConnected && model.controllerReady && !model.readingFirmware && !model.isSending && !model.jobBlocked
     }
 
     private var gCodeContentType: UTType {
@@ -278,7 +304,7 @@ struct ContentView: View {
     }
 }
 
-private struct PreviewCanvas: View {
+struct PreviewCanvas: View {
     let motions: [Motion]
     var body: some View {
         GeometryReader { geometry in
