@@ -1,0 +1,128 @@
+name: Build HanBurn for macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['V[0-9]*', 'v[0-9]*', '[0-9]*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing tag (e.g. V0.3.9) to build and publish missing release assets'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# The first workflow-only commit backfills V0.3.9 from its original tag.
+# Subsequent branch pushes only build artifacts; new version tags publish releases.
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'f21c299f3f821206ca6d1900a799652ce7e5b213') && 'V0.3.9') || '' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Intel
+            arch: x86_64
+            runner: macos-15-intel
+          - platform: Apple-Silicon
+            arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+          persist-credentials: false
+      - name: Build, sign and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+          BUILD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$BUILD_VERSION" == "$VERSION" ]]
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" == "$VERSION" || "$RELEASE_TAG" == "v$VERSION" || "$RELEASE_TAG" == "V$VERSION" ]]
+          fi
+          xcrun swift --version
+          xcrun swift build -c release --arch "$ARCH" --force-resolved-versions
+          BIN="$(xcrun swift build -c release --arch "$ARCH" --force-resolved-versions --show-bin-path)/LaserGRBLMac"
+          [[ -x "$BIN" ]]
+          [[ "$(xcrun lipo -archs "$BIN")" == "$ARCH" ]]
+          APP="$RUNNER_TEMP/HanBurn.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist
+          cp "$BIN" "$APP/Contents/MacOS/LaserGRBLMac"
+          cp Info.plist "$APP/Contents/Info.plist"
+          cp LICENSE ORSSerialPort-LICENSE.txt Resources/HanBurn-T1.icns "$APP/Contents/Resources/"
+          xattr -cr "$APP"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          ZIP="dist/HanBurn-$VERSION-$PLATFORM.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+          unzip -tq "$ZIP"
+          echo "Built HanBurn $VERSION for $ARCH (ad-hoc signed, not notarized)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload downloadable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: HanBurn-${{ matrix.platform }}
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  publish:
+    name: Publish both release assets
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'f21c299f3f821206ca6d1900a799652ce7e5b213') }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download both builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: HanBurn-*
+          path: dist
+          merge-multiple: true
+      - name: Publish missing assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          VERSION="${TAG#[vV]}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          FILES=("dist/HanBurn-$VERSION-Intel.zip" "dist/HanBurn-$VERSION-Apple-Silicon.zip")
+          for file in "${FILES[@]}"; do
+            [[ -f "$file" ]]
+            unzip -tq "$file"
+          done
+          # Existing release assets are never silently overwritten.
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            for file in "${FILES[@]}"; do
+              if grep -Fxq "$(basename "$file")" <<< "$existing"; then
+                echo "Preserving existing release asset: $(basename "$file")"
+              else
+                gh release upload "$TAG" "$file"
+              fi
+            done
+          else
+            gh release create "$TAG" "${FILES[@]}" --verify-tag --prerelease --title "HanBurn $VERSION" --generate-notes --notes "Separate Intel and Apple Silicon macOS builds. Both are ad-hoc signed, not Apple-notarized. Requires macOS 13 or later."
+          fi
+          gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[].name]}'
