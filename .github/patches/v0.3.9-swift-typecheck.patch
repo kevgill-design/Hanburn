@@ -1,0 +1,43 @@
+--- a/Sources/LaserGRBLMac/DesignStudio.swift
++++ b/Sources/LaserGRBLMac/DesignStudio.swift
+@@ -1459,17 +1459,34 @@
+         case .addQuadCurveToPoint:
+             let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1]
+             for step in 1...8 {
+-                let t = CGFloat(step) / 8, u = 1 - t
+-                current.append(CGPoint(x: u*u*p0.x + 2*u*t*p1.x + t*t*p2.x,
+-                                       y: u*u*p0.y + 2*u*t*p1.y + t*t*p2.y))
++                let t: CGFloat = CGFloat(step) / 8
++                let u: CGFloat = 1 - t
++                let w0: CGFloat = u * u
++                let w1: CGFloat = 2 * u * t
++                let w2: CGFloat = t * t
++                let x01: CGFloat = w0 * p0.x + w1 * p1.x
++                let y01: CGFloat = w0 * p0.y + w1 * p1.y
++                let x: CGFloat = x01 + w2 * p2.x
++                let y: CGFloat = y01 + w2 * p2.y
++                current.append(CGPoint(x: x, y: y))
+             }
+             currentPoint = p2
+         case .addCurveToPoint:
+             let p0 = currentPoint, p1 = element.points[0], p2 = element.points[1], p3 = element.points[2]
+             for step in 1...10 {
+-                let t = CGFloat(step) / 10, u = 1 - t
+-                current.append(CGPoint(x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+-                                       y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y))
++                let t: CGFloat = CGFloat(step) / 10
++                let u: CGFloat = 1 - t
++                let w0: CGFloat = u * u * u
++                let w1: CGFloat = 3 * u * u * t
++                let w2: CGFloat = 3 * u * t * t
++                let w3: CGFloat = t * t * t
++                let x01: CGFloat = w0 * p0.x + w1 * p1.x
++                let y01: CGFloat = w0 * p0.y + w1 * p1.y
++                let x012: CGFloat = x01 + w2 * p2.x
++                let y012: CGFloat = y01 + w2 * p2.y
++                let x: CGFloat = x012 + w3 * p3.x
++                let y: CGFloat = y012 + w3 * p3.y
++                current.append(CGPoint(x: x, y: y))
+             }
+             currentPoint = p3
+         case .closeSubpath:

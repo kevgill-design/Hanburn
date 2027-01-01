@@ -16,10 +16,10 @@ on:
 permissions:
   contents: read
 
-# The first workflow-only commit backfills V0.3.9 from its original tag.
+# This compatibility update backfills V0.3.9 from its original tag.
 # Subsequent branch pushes only build artifacts; new version tags publish releases.
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'f21c299f3f821206ca6d1900a799652ce7e5b213') && 'V0.3.9') || '' }}
+  RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'd02780ef4274218d3dacd66bb580c1f2a7a58637') && 'V0.3.9') || '' }}
 
 jobs:
   build:
@@ -45,6 +45,22 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
           persist-credentials: false
+      - name: Retrieve compatibility patch for the original 0.3.9 tag
+        if: ${{ env.RELEASE_TAG == 'V0.3.9' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-source
+          sparse-checkout: .github/patches
+          persist-credentials: false
+      - name: Apply Swift type-check compatibility patch to tagged 0.3.9 source
+        if: ${{ env.RELEASE_TAG == 'V0.3.9' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == 'f21c299f3f821206ca6d1900a799652ce7e5b213' ]]
+          git apply --check .ci-source/.github/patches/v0.3.9-swift-typecheck.patch
+          git apply .ci-source/.github/patches/v0.3.9-swift-typecheck.patch
       - name: Build, sign and package
         shell: bash
         run: |
@@ -84,7 +100,7 @@ jobs:
 
   publish:
     name: Publish both release assets
-    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'f21c299f3f821206ca6d1900a799652ce7e5b213') }}
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'd02780ef4274218d3dacd66bb580c1f2a7a58637') }}
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

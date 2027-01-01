@@ -1,6 +1,6 @@
 # HanBurn
 
-**Version 0.3.9 · Apple Silicon macOS · Hanboost T1 / T1 Pro**
+**Version 0.3.9 · Intel and Apple Silicon macOS · Hanboost T1 / T1 Pro**
 
 HanBurn is a native macOS application for designing laser engravings, generating G-code and controlling a Hanboost T1. Connect by USB, the T1's own Wi-Fi hotspot or a 2.4 GHz home Wi-Fi network. Wi-Fi jobs are uploaded to the T1's SD card so the machine can run them directly.
 
@@ -25,11 +25,11 @@ HanBurn is an independently developed application for the T1, with support for t
 
 ## Requirements and installation
 
-- Apple Silicon Mac running macOS 13 or later.
+- Intel or Apple Silicon Mac running macOS 13 or later.
 - Hanboost T1 or compatible T1 Pro with SD card available for Wi-Fi jobs.
 - A USB data cable for initial home Wi-Fi setup or USB serial operation.
 
-1. Obtain `HanBurn-0.3.9-Apple-Silicon.zip` from the project release or build the application from source.
+1. Open the [project releases](https://github.com/kevgill-design/Hanburn/releases) and choose `HanBurn-0.3.9-Intel.zip` (Intel Macs) or `HanBurn-0.3.9-Apple-Silicon.zip` (Apple Silicon Macs).
 2. Extract the ZIP and move `HanBurn.app` to your Applications folder.
 3. Open HanBurn. The version number appears beside the name in the upper-left corner.
 4. Allow local network access if macOS requests it.
@@ -137,6 +137,10 @@ In the controller console, **Commands** shows transmitted G-code and **All** inc
 | Start job is unavailable | Load or generate G-code, connect to the printer and wait for the controller to be ready. |
 | A job stops or an acknowledgement is missing | Check the physical machine. Reconnect or use Recovery → Reset controller as appropriate. |
 | Network setup fails | Check the 2.4 GHz network details; restore hotspot mode through USB Wi-Fi Setup if needed. |
+
+## Automated macOS builds
+
+[GitHub Actions](https://github.com/kevgill-design/Hanburn/actions) builds the Intel (`x86_64`) and Apple Silicon (`arm64`) applications on separate macOS runners. Successful main-branch and pull-request builds provide ZIP artifacts; a version tag such as `V0.4.0` publishes both ZIP files to its GitHub pre-release without overwriting any existing release assets. Update both version fields in `Info.plist` before tagging. To rebuild an existing tag and publish any missing asset, manually run **Build HanBurn for macOS** with the exact `release_tag` (for example `V0.3.9`). The original 0.3.9 tag is not changed; CI applies the narrowly scoped [Swift type-check compatibility patch](.github/patches/v0.3.9-swift-typecheck.patch) to that checkout. This only breaks up the original Bézier calculations into explicitly typed intermediate expressions.
 
 ## Build from source
 
